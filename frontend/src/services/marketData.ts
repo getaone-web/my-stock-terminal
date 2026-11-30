@@ -20,6 +20,7 @@ import {
   stripTwSuffix,
 } from './marketHours';
 import { lookupLocalSymbolInfo } from './symbolSearch';
+import { getStoredWorkerUrl } from './workerConfig';
 
 const TTL_QUOTE_OPEN_TW = 8;
 const TTL_QUOTE_OPEN_US = 8;
@@ -600,6 +601,166 @@ async function fetchTradingViewTwBatchQuotes(
   return resultMap;
 }
 
+function parseFirstOrderBookPrice(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const first = raw.split('_')[0]?.trim();
+  if (!first || first === '-') return null;
+  const n = Number(first);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * 解析證交所／櫃買官方 MIS 回傳單筆報價：
+ * - `z` 為盤中最新成交價；若為 `"-"`（例如集合競價或暫無成交）則依序退回五檔委買、委賣或昨收 `y`
+ * - `v` 單位為「張」，乘以 1000 轉成股數以對齊 FinMind 成交量單位
+ */
+export function parseTwseMisRow(
+  row: Record<string, unknown>,
+  origSymbol: string,
+  open: boolean
+): { quote: QuoteItem; liveBar: OHLCVBar | null } | null {
+  const prevClose = parseFormattedNumber(row.y);
+  const tradePrice = parseFormattedNumber(row.z);
+  const bestBid = parseFirstOrderBookPrice(row.b);
+  const bestAsk = parseFirstOrderBookPrice(row.a);
+  const price =
+    tradePrice !== null && tradePrice > 0
+      ? tradePrice
+      : bestBid ?? bestAsk ?? (prevClose !== null && prevClose > 0 ? prevClose : null);
+
+  if (price === null || price <= 0) return null;
+
+  const openPx = parseFormattedNumber(row.o);
+  const highPx = parseFormattedNumber(row.h);
+  const lowPx = parseFormattedNumber(row.l);
+  const lots = parseFormattedNumber(row.v);
+  const volumeShares = lots !== null && lots >= 0 ? Math.round(lots * 1000) : null;
+
+  const change =
+    prevClose !== null && prevClose > 0 ? Number((price - prevClose).toFixed(4)) : null;
+  const changePct =
+    change !== null && prevClose !== null && prevClose > 0
+      ? Number(((change / prevClose) * 100).toFixed(2))
+      : null;
+
+  const rawDate = String(row.d || '').replace(/\D/g, '');
+  const tradeDate =
+    rawDate.length === 8
+      ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
+      : getMarketTodayDateStr('TW');
+
+  const localInfo = lookupLocalSymbolInfo(origSymbol);
+  const name =
+    localInfo.name !== origSymbol ? localInfo.name : String(row.n || row.nf || origSymbol);
+
+  const quote: QuoteItem = {
+    symbol: origSymbol,
+    name,
+    market: 'TW',
+    price: Number(price.toFixed(4)),
+    previous_close: prevClose !== null && prevClose > 0 ? Number(prevClose.toFixed(4)) : null,
+    change,
+    change_percent: changePct,
+    volume: volumeShares,
+    open: openPx !== null && openPx > 0 ? Number(openPx.toFixed(4)) : null,
+    high: highPx !== null && highPx > 0 ? Number(highPx.toFixed(4)) : null,
+    low: lowPx !== null && lowPx > 0 ? Number(lowPx.toFixed(4)) : null,
+    trade_date: tradeDate,
+    currency: 'TWD',
+    market_open: open,
+    market_status_label: getMarketStatusLabel('TW'),
+    source: 'twse-mis-worker',
+    stale: false,
+    cached_at: null,
+    updated_at: new Date().toISOString(),
+  };
+
+  let liveBar: OHLCVBar | null = null;
+  if (open || isMarketPostOpenSameDay('TW')) {
+    const validOpen = openPx !== null && openPx > 0 ? openPx : price;
+    const validHigh =
+      highPx !== null && highPx > 0 ? Math.max(highPx, validOpen, price) : Math.max(validOpen, price);
+    const validLow =
+      lowPx !== null && lowPx > 0 ? Math.min(lowPx, validOpen, price) : Math.min(validOpen, price);
+    liveBar = {
+      time: tradeDate,
+      open: Number(validOpen.toFixed(4)),
+      high: Number(validHigh.toFixed(4)),
+      low: Number(validLow.toFixed(4)),
+      close: Number(price.toFixed(4)),
+      volume: volumeShares ?? 0,
+    };
+  }
+
+  return { quote, liveBar };
+}
+
+async function fetchTwseMisViaWorker(
+  symbols: string[]
+): Promise<Map<string, { quote: QuoteItem; liveBar: OHLCVBar | null }>> {
+  const resultMap = new Map<string, { quote: QuoteItem; liveBar: OHLCVBar | null }>();
+  const workerUrl = getStoredWorkerUrl();
+  if (!workerUrl) return resultMap;
+
+  const chToOrig = new Map<string, string>();
+  const channels: string[] = [];
+
+  for (const rawSym of symbols) {
+    const orig = rawSym.trim().toUpperCase();
+    if (detectMarket(orig) !== 'TW') continue;
+    const stockId = stripTwSuffix(orig);
+    if (!stockId) continue;
+    const prefix = orig.endsWith('.TWO') ? 'otc' : 'tse';
+    const ch = `${prefix}_${stockId}.tw`;
+    if (!chToOrig.has(ch)) {
+      chToOrig.set(ch, orig);
+      channels.push(ch);
+    }
+  }
+
+  if (channels.length === 0) return resultMap;
+
+  const open = isMarketOpen('TW');
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(new Error('TWSE Worker 逾時')), 4500);
+
+  try {
+    const resp = await fetch(
+      `${workerUrl}/twse?ex_ch=${encodeURIComponent(channels.join('|'))}`,
+      { method: 'GET', signal: controller.signal }
+    );
+    if (!resp.ok) return resultMap;
+
+    const json = (await resp.json()) as { msgArray?: Array<Record<string, unknown>> };
+    for (const row of json.msgArray ?? []) {
+      const ex = String(row.ex || '').trim().toLowerCase();
+      const ch = String(row.ch || '').trim().toLowerCase();
+      const key = ex && ch ? `${ex}_${ch}` : '';
+      const orig = key ? chToOrig.get(key) : undefined;
+      if (!orig) continue;
+
+      const parsed = parseTwseMisRow(row, orig, open);
+      if (!parsed) continue;
+
+      setLocalCache(`quote:${orig}`, parsed.quote, open ? TTL_QUOTE_OPEN_TW : TTL_QUOTE_CLOSED);
+      if (parsed.liveBar) {
+        setLocalCache(
+          `live_bar_direct:${orig}`,
+          parsed.liveBar,
+          open ? TTL_LIVE_BAR_OPEN : TTL_LIVE_BAR_POST_CLOSE
+        );
+      }
+      resultMap.set(orig, parsed);
+    }
+  } catch {
+    // Worker 暫時失敗時由呼叫端退回 TradingView / FinMind
+  } finally {
+    window.clearTimeout(timer);
+  }
+
+  return resultMap;
+}
+
 async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
   const norm = symbol.trim().toUpperCase();
   const market = detectMarket(norm);
@@ -839,20 +1000,34 @@ export async function getQuotesPure(symbols: string[]): Promise<QuotesResponse> 
   const twOpen = isMarketOpen('TW');
   const usOpen = isMarketOpen('US');
   const twShouldUseDirect = twOpen || isMarketPostOpenSameDay('TW');
+  const hasWorker = Boolean(getStoredWorkerUrl());
 
-  // 平行批次直連：美股走 CNBC Batch Quote，台股走 TradingView 台股掃描（免 Proxy、毫秒級）
-  const [cnbcMap, tvTwMap] = await Promise.all([
+  // 平行批次直連：美股走 CNBC Batch Quote；台股有個人 Worker 時優先走官方 MIS（5 秒撮合），否則走 TradingView 掃描
+  const [cnbcMap, twDirectMap] = await Promise.all([
     missingUs.length > 0 ? fetchCnbcBatchQuotes(missingUs) : Promise.resolve(new Map()),
     missingTw.length > 0 && twShouldUseDirect
-      ? fetchTradingViewTwBatchQuotes(missingTw)
+      ? hasWorker
+        ? fetchTwseMisViaWorker(missingTw)
+        : fetchTradingViewTwBatchQuotes(missingTw)
       : Promise.resolve(new Map()),
   ]);
 
   for (const [sym, entry] of cnbcMap.entries()) {
     resolved.set(sym, entry.quote);
   }
-  for (const [sym, entry] of tvTwMap.entries()) {
+  for (const [sym, entry] of twDirectMap.entries()) {
     resolved.set(sym, entry.quote);
+  }
+
+  // 若有設定 Worker 但部分冷門台股未命中官方 MIS，先以 TradingView 台股掃描補齊
+  if (hasWorker && twShouldUseDirect && missingTw.length > 0) {
+    const stillMissingTw = missingTw.filter((sym) => !resolved.has(sym));
+    if (stillMissingTw.length > 0) {
+      const tvFallbackMap = await fetchTradingViewTwBatchQuotes(stillMissingTw);
+      for (const [sym, entry] of tvFallbackMap.entries()) {
+        resolved.set(sym, entry.quote);
+      }
+    }
   }
 
   // 僅對批次直連未涵蓋或休市時段的標的，走單檔 FinMind / Yahoo 備援
@@ -969,20 +1144,36 @@ async function fetchDirectLiveDailyBar(
   norm: string,
   market: MarketType,
   forceRefresh = false
-): Promise<OHLCVBar | null> {
+): Promise<{ bar: OHLCVBar; liveTag: string } | null> {
   const cacheKey = `live_bar_direct:${norm}`;
+  const hasWorker = Boolean(getStoredWorkerUrl());
   if (!forceRefresh) {
     const cached = getLocalCache<OHLCVBar>(cacheKey, false);
     if (cached.data && cached.data.close > 0) {
-      return cached.data;
+      return {
+        bar: cached.data,
+        liveTag: market === 'US' ? 'cnbc-live' : hasWorker ? 'twse-worker' : 'tv-live',
+      };
     }
   }
 
-  const batchMap =
-    market === 'US'
-      ? await fetchCnbcBatchQuotes([norm])
-      : await fetchTradingViewTwBatchQuotes([norm]);
-  return batchMap.get(norm)?.liveBar ?? null;
+  if (market === 'US') {
+    const batchMap = await fetchCnbcBatchQuotes([norm]);
+    const bar = batchMap.get(norm)?.liveBar ?? null;
+    return bar ? { bar, liveTag: 'cnbc-live' } : null;
+  }
+
+  if (hasWorker) {
+    const misMap = await fetchTwseMisViaWorker([norm]);
+    const misBar = misMap.get(norm)?.liveBar ?? null;
+    if (misBar) {
+      return { bar: misBar, liveTag: 'twse-worker' };
+    }
+  }
+
+  const tvMap = await fetchTradingViewTwBatchQuotes([norm]);
+  const tvBar = tvMap.get(norm)?.liveBar ?? null;
+  return tvBar ? { bar: tvBar, liveTag: 'tv-live' } : null;
 }
 
 async function fetchYahooRecentDailyBars(
@@ -1137,17 +1328,12 @@ export async function getOHLCVPure(
   if (needsLiveOverlay) {
     let overlaid = false;
     try {
-      const directBar = await fetchDirectLiveDailyBar(norm, market, forceRefresh);
-      if (directBar) {
-        const merged = mergeDailyBars(histDaily, [directBar], open ? todayStr : undefined);
+      const directResult = await fetchDirectLiveDailyBar(norm, market, forceRefresh);
+      if (directResult) {
+        const merged = mergeDailyBars(histDaily, [directResult.bar], open ? todayStr : undefined);
         const latestMergedDate = merged[merged.length - 1]?.time ?? '';
         if (merged.length > histDaily.length || latestMergedDate >= todayStr) {
-          source =
-            source === 'finmind'
-              ? market === 'US'
-                ? 'finmind+cnbc-live'
-                : 'finmind+tv-live'
-              : source;
+          source = source === 'finmind' ? `finmind+${directResult.liveTag}` : source;
           isLive = open && latestMergedDate === todayStr;
         }
         mergedDaily = merged;

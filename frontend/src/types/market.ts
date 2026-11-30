@@ -206,6 +206,7 @@ export interface UserPreferences {
   left_panel_compact?: boolean;
   watchlist_group_by_market?: boolean;
   watchlist_market_order?: 'TW_FIRST' | 'US_FIRST';
+  proxy_worker_url?: string;
 }
 
 export interface SavedIndicatorConfig {

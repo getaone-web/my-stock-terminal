@@ -9,6 +9,7 @@ import {
   Clock,
   Cloud,
   CloudOff,
+  Copy,
   FolderOpen,
   KeyRound,
   Moon,
@@ -16,13 +17,16 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Radio,
   RefreshCw,
   Sun,
 } from 'lucide-react';
+import { CLOUDFLARE_WORKER_SOURCE } from '../constants/cloudflareWorkerTemplate';
 import {
   getStoredGoogleClientId,
   saveStoredGoogleClientId,
 } from '../services/googleDriveGis';
+import { normalizeWorkerUrl, testWorkerHealth } from '../services/workerConfig';
 import { useAppStore } from '../store/useAppStore';
 import type {
   ColorModeType,
@@ -53,6 +57,7 @@ export interface TopBarProps {
   onAuthenticateDrive: () => void;
   onRefreshSyncStatus: () => void;
   onOpenConflictModal: () => void;
+  onWorkerUrlChanged?: (workerUrl: string) => void;
 }
 
 const TIMEFRAME_OPTIONS: { value: TimeframeType; label: string }[] = [
@@ -166,6 +171,7 @@ export function TopBar({
   onAuthenticateDrive,
   onRefreshSyncStatus,
   onOpenConflictModal,
+  onWorkerUrlChanged,
 }: TopBarProps) {
   const theme = useAppStore((s) => s.theme);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
@@ -179,13 +185,25 @@ export function TopBar({
   const toggleRightPanel = useAppStore((s) => s.toggleRightPanel);
   const syncStatus = useAppStore((s) => s.syncStatus);
   const isRedUp = useAppStore((s) => s.isRedUp);
+  const proxyWorkerUrl = useAppStore((s) => s.proxyWorkerUrl);
+  const setProxyWorkerUrl = useAppStore((s) => s.setProxyWorkerUrl);
 
   const [colorMenuOpen, setColorMenuOpen] = useState(false);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
+  const [workerMenuOpen, setWorkerMenuOpen] = useState(false);
   const [clientIdInput, setClientIdInput] = useState(() => getStoredGoogleClientId());
+  const [workerUrlInput, setWorkerUrlInput] = useState(() => proxyWorkerUrl);
+  const [isTestingWorker, setIsTestingWorker] = useState(false);
+  const [workerFeedback, setWorkerFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedWorkerCode, setCopiedWorkerCode] = useState(false);
 
   const colorMenuRef = useRef<HTMLDivElement | null>(null);
   const syncMenuRef = useRef<HTMLDivElement | null>(null);
+  const workerMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setWorkerUrlInput(proxyWorkerUrl);
+  }, [proxyWorkerUrl]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -196,12 +214,16 @@ export function TopBar({
       if (syncMenuRef.current && !syncMenuRef.current.contains(target)) {
         setSyncMenuOpen(false);
       }
+      if (workerMenuRef.current && !workerMenuRef.current.contains(target)) {
+        setWorkerMenuOpen(false);
+      }
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setColorMenuOpen(false);
         setSyncMenuOpen(false);
+        setWorkerMenuOpen(false);
       }
     };
 
@@ -495,6 +517,192 @@ export function TopBar({
           )}
         </button>
 
+        {/* 官方即時通道（Cloudflare Worker）設定按鈕與彈窗 */}
+        <div className="relative" ref={workerMenuRef}>
+          <button
+            type="button"
+            onClick={() => {
+              setWorkerMenuOpen((prev) => !prev);
+              setColorMenuOpen(false);
+              setSyncMenuOpen(false);
+            }}
+            aria-expanded={workerMenuOpen}
+            aria-haspopup="dialog"
+            title={
+              proxyWorkerUrl
+                ? '官方即時通道已啟用（點擊管理 Cloudflare Worker）'
+                : '設定免費 Cloudflare Worker（啟用台股官方 5 秒即時撮合）'
+            }
+            aria-label="設定官方即時通道（Cloudflare Worker）"
+            className={`relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+              proxyWorkerUrl
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:border-emerald-400/35 dark:bg-emerald-500/12 dark:text-emerald-300 dark:hover:bg-emerald-500/20'
+                : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:border-[#263142] dark:bg-[#1E293B]/60 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
+            }`}
+          >
+            <Radio className="h-4 w-4" />
+            {proxyWorkerUrl && (
+              <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            )}
+          </button>
+
+          {workerMenuOpen && (
+            <div
+              role="dialog"
+              aria-label="官方即時通道（Cloudflare Worker）設定"
+              className="absolute right-0 mt-2 w-[360px] max-w-[calc(100vw-2rem)] rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-2xl dark:border-[#263142] dark:bg-[#111827]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Radio className="h-4 w-4 text-emerald-500" />
+                  <span className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                    官方即時通道（Cloudflare Worker）
+                  </span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    proxyWorkerUrl
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300'
+                      : 'border-[#CBD5E1] bg-[#F1F5F9] text-[#475569] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  {proxyWorkerUrl ? '已啟用' : '未設定'}
+                </span>
+              </div>
+
+              <p className="mt-2 text-xs leading-relaxed text-[#475569] dark:text-[#94A3B8]">
+                設定免費個人 Cloudflare Worker 後，台股上市／上櫃改走證交所官方 5 秒即時撮合，且 Yahoo／新聞不再受公開代理限流。
+              </p>
+
+              <div className="mt-3">
+                <label
+                  htmlFor="cf-worker-url-input"
+                  className="block text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8]"
+                >
+                  Worker 專屬網址
+                </label>
+                <input
+                  id="cf-worker-url-input"
+                  type="url"
+                  value={workerUrlInput}
+                  onChange={(e) => {
+                    setWorkerUrlInput(e.target.value);
+                    if (workerFeedback) setWorkerFeedback(null);
+                  }}
+                  placeholder="https://stockpulse-proxy.你的帳號.workers.dev"
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-[11px] text-[#0F172A] placeholder:text-[#94A3B8] transition-all duration-200 focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25 dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#38BDF8] dark:focus:bg-[#0B1120] dark:focus:ring-[#38BDF8]/25"
+                />
+              </div>
+
+              {workerFeedback && (
+                <div
+                  className={`mt-2.5 rounded-lg border px-2.5 py-2 text-[11px] leading-snug ${
+                    workerFeedback.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300'
+                      : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:border-rose-400/30 dark:bg-rose-500/12 dark:text-rose-300'
+                  }`}
+                >
+                  {workerFeedback.text}
+                </div>
+              )}
+
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isTestingWorker}
+                  onClick={async () => {
+                    const normalized = normalizeWorkerUrl(workerUrlInput);
+                    if (!normalized) {
+                      setWorkerFeedback({
+                        ok: false,
+                        text: '網址格式無效，請輸入以 https:// 開頭的 Cloudflare Worker 網址。',
+                      });
+                      return;
+                    }
+                    setIsTestingWorker(true);
+                    setWorkerFeedback(null);
+                    const res = await testWorkerHealth(normalized);
+                    setIsTestingWorker(false);
+                    setWorkerFeedback({ ok: res.ok, text: res.message });
+                    if (res.ok) {
+                      setWorkerUrlInput(res.normalizedUrl);
+                      setProxyWorkerUrl(res.normalizedUrl);
+                      onPersistPreferences({ proxy_worker_url: res.normalizedUrl });
+                      onWorkerUrlChanged?.(res.normalizedUrl);
+                    }
+                  }}
+                  className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-semibold text-white transition-all duration-200 hover:bg-[#1D4ED8] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-[#38BDF8] dark:text-[#0B1120] dark:hover:bg-[#7DD3FC]"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isTestingWorker ? 'animate-spin' : ''}`} />
+                  <span>{isTestingWorker ? '正在測試連線...' : '儲存並測試連線'}</span>
+                </button>
+
+                {proxyWorkerUrl && (
+                  <button
+                    type="button"
+                    disabled={isTestingWorker}
+                    onClick={() => {
+                      setWorkerUrlInput('');
+                      setProxyWorkerUrl('');
+                      setWorkerFeedback({
+                        ok: true,
+                        text: '已清除 Worker 設定，改回預設免費即時來源。',
+                      });
+                      onPersistPreferences({ proxy_worker_url: '' });
+                      onWorkerUrlChanged?.('');
+                    }}
+                    className="cursor-pointer rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-medium text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+
+              {/* 3 分鐘免費設定教學與一鍵複製程式碼 */}
+              <div className="mt-3.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#263142] dark:bg-[#0B1120]">
+                <div className="text-[11px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                  3 分鐘免費設定教學
+                </div>
+                <ol className="mt-1.5 list-inside list-decimal space-y-1 text-[11px] leading-relaxed text-[#475569] dark:text-[#94A3B8]">
+                  <li>登入免費 Cloudflare 帳號（dash.cloudflare.com）</li>
+                  <li>點左側「Workers 與 Pages（Workers &amp; Pages）」→「建立（Create）」</li>
+                  <li>選擇「從 Hello World 開始」，部署後點「編輯程式碼（Edit code）」</li>
+                  <li>點下方按鈕複製程式碼並全部覆蓋貼上、按右上角「部署（Deploy）」，再把網址貼回上方即可</li>
+                </ol>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(CLOUDFLARE_WORKER_SOURCE);
+                      setCopiedWorkerCode(true);
+                      window.setTimeout(() => setCopiedWorkerCode(false), 2000);
+                    } catch {
+                      setWorkerFeedback({
+                        ok: false,
+                        text: '瀏覽器未允許自動複製，請從專案 worker/cloudflare-worker.js 複製。',
+                      });
+                    }
+                  }}
+                  className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0F172A] transition-all duration-200 hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:hover:bg-[#334155]"
+                >
+                  {copiedWorkerCode ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      <span className="text-emerald-600 dark:text-emerald-400">已複製程式碼！</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>一鍵複製 Worker 程式碼</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Google 雲端硬碟同步狀態按鈕與下拉資訊卡 */}
         <div className="relative" ref={syncMenuRef}>
           <button
@@ -502,6 +710,7 @@ export function TopBar({
             onClick={() => {
               setSyncMenuOpen((prev) => !prev);
               setColorMenuOpen(false);
+              setWorkerMenuOpen(false);
             }}
             aria-expanded={syncMenuOpen}
             aria-haspopup="dialog"

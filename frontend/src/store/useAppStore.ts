@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { markLocalStateDirty } from '../services/googleDriveGis';
 import { getIndicatorsLocal, saveIndicatorsLocal } from '../services/localState';
+import { getStoredWorkerUrl, saveStoredWorkerUrl } from '../services/workerConfig';
 import type {
   ColorModeType,
   DrawingToolMode,
@@ -28,6 +29,7 @@ interface AppStore {
   activeRightTab: 'fundamentals' | 'news';
   watchlistGroupByMarket: boolean;
   watchlistMarketOrder: 'TW_FIRST' | 'US_FIRST';
+  proxyWorkerUrl: string;
 
   // 自選股與目前選中標的
   watchlistState: WatchlistState | null;
@@ -57,6 +59,7 @@ interface AppStore {
   setActiveRightTab: (tab: 'fundamentals' | 'news') => void;
   setWatchlistGroupByMarket: (grouped: boolean) => void;
   setWatchlistMarketOrder: (order: 'TW_FIRST' | 'US_FIRST') => void;
+  setProxyWorkerUrl: (url: string) => void;
 
   setWatchlistState: (state: WatchlistState) => void;
   setSelectedSymbol: (symbol: string) => void;
@@ -96,6 +99,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   activeRightTab: 'fundamentals',
   watchlistGroupByMarket: true,
   watchlistMarketOrder: 'TW_FIRST',
+  proxyWorkerUrl: getStoredWorkerUrl(),
 
   watchlistState: null,
   selectedSymbol: '2330.TW',
@@ -129,12 +133,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setActiveRightTab: (activeRightTab) => set({ activeRightTab }),
   setWatchlistGroupByMarket: (watchlistGroupByMarket) => set({ watchlistGroupByMarket }),
   setWatchlistMarketOrder: (watchlistMarketOrder) => set({ watchlistMarketOrder }),
+  setProxyWorkerUrl: (rawUrl) => {
+    const normalized = saveStoredWorkerUrl(rawUrl);
+    set({ proxyWorkerUrl: normalized });
+  },
 
   setWatchlistState: (watchlistState) => {
     const prefs = watchlistState.preferences;
     if (prefs) {
       if (typeof document !== 'undefined') {
         document.documentElement.classList.toggle('dark', prefs.theme === 'dark');
+      }
+      if (prefs.proxy_worker_url !== undefined) {
+        saveStoredWorkerUrl(prefs.proxy_worker_url);
       }
     }
     set((s) => {
@@ -148,6 +159,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
         rightPanelOpen: prefs?.right_panel_open ?? s.rightPanelOpen,
         watchlistGroupByMarket: prefs?.watchlist_group_by_market ?? s.watchlistGroupByMarket,
         watchlistMarketOrder: prefs?.watchlist_market_order ?? s.watchlistMarketOrder,
+        proxyWorkerUrl:
+          prefs?.proxy_worker_url !== undefined
+            ? saveStoredWorkerUrl(prefs.proxy_worker_url)
+            : s.proxyWorkerUrl,
         selectedSymbol: hasSelected ? s.selectedSymbol : fallbackSymbol,
         enabledIndicators: watchlistState.indicators ?? s.enabledIndicators,
       };

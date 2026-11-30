@@ -522,6 +522,20 @@ export default function App() {
     }
   }, [setActiveConflict]);
 
+  const handleWorkerUrlChanged = useCallback(
+    (workerUrl: string) => {
+      void queryClient.invalidateQueries({ queryKey: ['quotes'] });
+      void queryClient.invalidateQueries({ queryKey: ['ohlcv'] });
+      pushToast(
+        workerUrl
+          ? '已啟用個人 Cloudflare 官方即時通道，台股報價與 K 線已同步刷新'
+          : '已清除 Cloudflare Worker 設定，改回預設即時來源',
+        'info'
+      );
+    },
+    [queryClient, pushToast]
+  );
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-[#F8FAFC]">
       {/* 頂部導覽列（高 56px） */}
@@ -537,6 +551,7 @@ export default function App() {
         onAuthenticateDrive={() => void handleAuthenticateDrive()}
         onRefreshSyncStatus={() => void handleRefreshSyncStatus()}
         onOpenConflictModal={handleOpenConflictModal}
+        onWorkerUrlChanged={handleWorkerUrlChanged}
       />
 
       {/* 三欄式看盤工作台主體 */}

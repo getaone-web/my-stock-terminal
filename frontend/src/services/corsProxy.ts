@@ -79,6 +79,8 @@ async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Respons
  * 透過多節點 CORS Proxy 輪詢抓取純文字（JSON 字串或 XML 字串）。
  * 若 allowDirectFirst 為 true（僅限 FinMind 等確定支援 CORS 的 API），會先嘗試直連。
  */
+import { getStoredWorkerUrl } from './workerConfig';
+
 export async function fetchTextWithCorsFallback(
   targetUrl: string,
   options?: { allowDirectFirst?: boolean; timeoutMs?: number }
@@ -98,6 +100,29 @@ export async function fetchTextWithCorsFallback(
       errors.push(`direct: HTTP ${resp.status}`);
     } catch (err) {
       errors.push(`direct: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+
+  // 優先透過個人 Cloudflare Worker 轉發（專屬免費通道，無公開代理限流問題）
+  const workerUrl = getStoredWorkerUrl();
+  if (workerUrl) {
+    try {
+      const resp = await fetchWithTimeout(
+        `${workerUrl}/proxy?url=${encodeURIComponent(targetUrl)}`,
+        Math.max(timeoutMs, 5000)
+      );
+      if (resp.ok) {
+        const text = await resp.text();
+        if (text && text.trim().length > 0) {
+          const head = text.trimStart().slice(0, 80).toLowerCase();
+          if (!head.startsWith('<!doctype html') && !head.startsWith('<html')) {
+            return { text, via: 'cloudflare-worker' };
+          }
+        }
+      }
+      errors.push(`cloudflare-worker: HTTP ${resp.status}`);
+    } catch (err) {
+      errors.push(`cloudflare-worker: ${err instanceof Error ? err.message : 'failed'}`);
     }
   }
 

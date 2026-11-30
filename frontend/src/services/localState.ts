@@ -7,6 +7,7 @@ import type {
   WatchlistSaveResponse,
   WatchlistState,
 } from '../types/market';
+import { getStoredWorkerUrl } from './workerConfig';
 
 const WATCHLIST_STORAGE_KEY = 'stockpulse_watchlist_v1';
 const DRAWINGS_STORAGE_PREFIX = 'stockpulse_drawings_v1:';
@@ -116,8 +117,14 @@ export function buildFullWatchlistPayload(): WatchlistState {
   const base = getWatchlistLocal();
   const indicators = getIndicatorsLocal() ?? base.indicators;
   const drawingsBySymbol = getAllDrawingsMapLocal();
+  const storedWorkerUrl = getStoredWorkerUrl();
+  const preferences =
+    base.preferences.proxy_worker_url === undefined && storedWorkerUrl
+      ? { ...base.preferences, proxy_worker_url: storedWorkerUrl }
+      : base.preferences;
   return {
     ...base,
+    preferences,
     indicators,
     drawings_by_symbol: drawingsBySymbol,
   };

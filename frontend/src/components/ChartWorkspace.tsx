@@ -209,6 +209,7 @@ export function ChartWorkspace({
   const selectedDrawingId = useAppStore((s) => s.selectedDrawingId);
   const setSelectedDrawingId = useAppStore((s) => s.setSelectedDrawingId);
   const enabledIndicators = useAppStore((s) => s.enabledIndicators);
+  const proxyWorkerUrl = useAppStore((s) => s.proxyWorkerUrl);
 
   // 依據市場別與顏色模式動態計算紅漲綠跌（透過讀取 colorMode 確保切換時即時重渲染）
   const redUp = useMemo(() => {
@@ -255,6 +256,7 @@ export function ChartWorkspace({
   const bars: OHLCVBar[] = useMemo(() => {
     const rawBars = ohlcvQuery.data?.bars ?? [];
     const isLiveSource =
+      quote?.source === 'twse-mis-worker' ||
       quote?.source === 'cnbc-live' ||
       quote?.source === 'tv-tw-live' ||
       quote?.source === 'yahoo-cors-proxy';
@@ -1745,7 +1747,11 @@ export function ChartWorkspace({
           <div
             title={
               marketOpen
-                ? '盤中每 10 秒自動更新今日即時 K 線與技術指標'
+                ? market === 'TW'
+                  ? proxyWorkerUrl
+                    ? '已連線個人 Cloudflare 官方 5 秒即時通道，每 10 秒同步'
+                    : '盤中每 10 秒同步（可於右上角設定免費 Cloudflare Worker 啟用台股官方 5 秒即時撮合）'
+                  : '盤中每 10 秒自動更新今日即時 K 線與技術指標'
                 : '目前為休市時段，顯示最新完整日線資料'
             }
             className="hidden items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2.5 py-1 text-[11px] font-medium text-slate-600 sm:inline-flex dark:border-slate-700/80 dark:bg-slate-900/80 dark:text-slate-300"
