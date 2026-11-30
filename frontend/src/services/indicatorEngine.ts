@@ -489,24 +489,15 @@ function computeTripleSupertrend(
   const r2 = calcSupertrendRaw(bars, atrPeriod2, factor2);
   const r3 = calcSupertrendRaw(bars, atrPeriod3, factor3);
 
-  const buildSplitLines = (
-    raw: { values: Array<number | null>; dirs: number[] },
-    prefix: string,
-    factor: number
-  ) => {
-    const upData: IndicatorLinePoint[] = bars.map((b, i) => ({
-      time: b.time,
-      value: raw.dirs[i] < 0 ? raw.values[i] : null,
-    }));
-    const downData: IndicatorLinePoint[] = bars.map((b, i) => ({
-      time: b.time,
-      value: raw.dirs[i] > 0 ? raw.values[i] : null,
-    }));
-    return [
-      { key: `${prefix}_up`, label: `ST(${factor})多`, series_type: 'line' as const, color: '#22C55E', line_width: 2, line_style: 'solid' as const, data: upData },
-      { key: `${prefix}_down`, label: `ST(${factor})空`, series_type: 'line' as const, color: '#EF4444', line_width: 2, line_style: 'solid' as const, data: downData },
-    ];
-  };
+  const buildColoredLine = (raw: { values: Array<number | null>; dirs: number[] }): IndicatorLinePoint[] =>
+    bars.map((b, i) => {
+      const flipped = i > 0 && raw.dirs[i] !== raw.dirs[i - 1];
+      return {
+        time: b.time,
+        value: raw.values[i],
+        color: flipped ? 'rgba(0, 0, 0, 0)' : raw.dirs[i] < 0 ? '#22C55E' : '#EF4444',
+      };
+    });
 
   const warmup = Math.max(atrPeriod1, atrPeriod2, atrPeriod3);
   const markers: IndicatorMarker[] = [];
@@ -541,9 +532,9 @@ function computeTripleSupertrend(
     name: '三線紅綠燈 Supertrend',
     overlay: true,
     series: [
-      ...buildSplitLines(r1, 'st1', factor1),
-      ...buildSplitLines(r2, 'st2', factor2),
-      ...buildSplitLines(r3, 'st3', factor3),
+      { key: 'st1', label: `ST1(${factor1})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r1) },
+      { key: 'st2', label: `ST2(${factor2})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r2) },
+      { key: 'st3', label: `ST3(${factor3})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r3) },
     ],
     markers,
     reference_lines: [],
