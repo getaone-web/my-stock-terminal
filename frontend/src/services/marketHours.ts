@@ -58,3 +58,28 @@ export function getMarketStatusLabel(market: MarketType, now = new Date()): stri
   }
   return open ? '美股盤中' : '美股休市中';
 }
+
+export function getMarketTodayDateStr(market: MarketType, now = new Date()): string {
+  const tz = market === 'TW' ? 'Asia/Taipei' : 'America/New_York';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const y = parts.find((p) => p.type === 'year')?.value ?? '1970';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${y}-${m}-${d}`;
+}
+
+/** 判斷是否為該市場週一至週五且已過當日開盤時間（涵蓋盤中與剛收盤但盤後資料庫尚未更新的空窗期） */
+export function isMarketPostOpenSameDay(market: MarketType, now = new Date()): boolean {
+  const tz = market === 'TW' ? 'Asia/Taipei' : 'America/New_York';
+  const { weekday, minutes } = getZonedClock(tz, now);
+  if (weekday === 'Sat' || weekday === 'Sun') return false;
+  if (market === 'TW') {
+    return minutes >= 9 * 60;
+  }
+  return minutes >= 9 * 60 + 30;
+}

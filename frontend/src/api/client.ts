@@ -59,9 +59,10 @@ export const apiClient = {
   getOHLCV: async (
     symbol: string,
     timeframe: TimeframeType = '1d',
-    period = '2y'
+    period = '2y',
+    options?: { forceRefresh?: boolean }
   ): Promise<OHLCVResponse> => {
-    return getOHLCVPure(symbol, timeframe, period);
+    return getOHLCVPure(symbol, timeframe, period, options);
   },
 
   getFundamentals: async (symbol: string): Promise<FundamentalData> => {
@@ -75,6 +76,15 @@ export const apiClient = {
   listIndicators: async (): Promise<IndicatorListResponse> => ({
     indicators: BUILTIN_AND_CUSTOM_INDICATORS,
   }),
+
+  computeIndicatorsFromBars: (
+    symbol: string,
+    timeframe: TimeframeType,
+    bars: import('../types/market').OHLCVBar[],
+    indicators: IndicatorRequestItem[]
+  ): IndicatorComputeResponse => {
+    return computeIndicatorsPure(symbol, timeframe, bars, indicators);
+  },
 
   computeIndicators: async (
     symbol: string,

@@ -65,6 +65,15 @@ export function setLocalCache<T>(key: string, payload: T, ttlSeconds: number): v
   }
 }
 
+export function removeLocalCache(key: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(`${CACHE_PREFIX}${key}`);
+  } catch {
+    // 忽略移除錯誤
+  }
+}
+
 function pruneOldestCaches(): void {
   try {
     const entries: Array<{ key: string; updatedAt: string }> = [];

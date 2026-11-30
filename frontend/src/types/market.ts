@@ -69,6 +69,8 @@ export interface OHLCVResponse {
   source: string;
   stale: boolean;
   cached_at: string | null;
+  is_live?: boolean;
+  updated_at?: string | null;
 }
 
 export interface IndicatorMetadata {

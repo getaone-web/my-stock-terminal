@@ -20,10 +20,10 @@ const BUILTIN_FALLBACK_INDICATORS: IndicatorMetadata[] = [
   {
     id: 'sma',
     name: 'SMA 簡單移動平均線',
-    description: '於主圖疊加三條均線，觀察短中長期趨勢方向',
+    description: '於主圖疊加四條簡單移動平均線，掌握短中長期與年線趨勢',
     category: 'builtin',
     overlay: true,
-    default_params: { p1: 5, p2: 20, p3: 60 },
+    default_params: { p1: 5, p2: 20, p3: 60, p4: 200 },
   },
   {
     id: 'ema',
@@ -68,9 +68,10 @@ const BUILTIN_FALLBACK_INDICATORS: IndicatorMetadata[] = [
 ];
 
 const PARAM_LABELS_ZH: Record<string, string> = {
-  p1: '短均線',
-  p2: '中均線',
-  p3: '長均線',
+  p1: '均線 1',
+  p2: '均線 2',
+  p3: '均線 3',
+  p4: '均線 4',
   period: '週期',
   multiplier: 'ATR 倍數',
   fast: '快線週期',
@@ -182,7 +183,10 @@ export function IndicatorMenu() {
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed) || parsed <= 0) return;
 
-    const currentParams = enabledIndicators[meta.id]?.params ?? meta.default_params;
+    const currentParams = {
+      ...meta.default_params,
+      ...(enabledIndicators[meta.id]?.params ?? {}),
+    };
     updateIndicatorParams(meta.id, {
       ...currentParams,
       [paramKey]: parsed,
@@ -256,7 +260,11 @@ export function IndicatorMenu() {
 
         {hasParams && isExpanded && (
           <div className="border-t border-slate-200/70 bg-slate-50/70 px-3 py-2.5 dark:border-slate-800/80 dark:bg-slate-950/50">
-            <div className="grid grid-cols-3 gap-2">
+            <div
+              className={`grid gap-2 ${
+                paramEntries.length === 2 || paramEntries.length === 4 ? 'grid-cols-2' : 'grid-cols-3'
+              }`}
+            >
               {paramEntries.map(([paramKey, defaultVal]) => {
                 const value = params[paramKey] ?? defaultVal;
                 return (

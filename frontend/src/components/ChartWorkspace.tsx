@@ -26,6 +26,7 @@ import type {
 } from 'lightweight-charts';
 import { AlertCircle, Clock, RefreshCw } from 'lucide-react';
 import { apiClient } from '../api/client';
+import { getMarketTodayDateStr, isMarketOpen } from '../services/marketHours';
 import { useAppStore } from '../store/useAppStore';
 import type {
   DrawingObject,
@@ -34,6 +35,7 @@ import type {
   IndicatorRequestItem,
   MarketType,
   OHLCVBar,
+  QuoteItem,
   SymbolDrawingsState,
   SyncConflictInfo,
   ThemeType,
@@ -51,6 +53,7 @@ export interface ChartWorkspaceProps {
   symbol: string;
   market: MarketType;
   symbolName: string;
+  quote?: QuoteItem | null;
   onDrawingsSyncConflict?: (conflict: SyncConflictInfo) => void;
 }
 
@@ -184,6 +187,7 @@ export function ChartWorkspace({
   symbol,
   market,
   symbolName,
+  quote,
   onDrawingsSyncConflict,
 }: ChartWorkspaceProps): JSX.Element {
   const queryClient = useQueryClient();
@@ -209,6 +213,18 @@ export function ChartWorkspace({
 
   const period = getPeriodForTimeframe(timeframe);
 
+  // 追蹤目前市場是否處於盤中，每 60 秒檢查一次以自動啟停 30 秒輪詢
+  const [marketOpen, setMarketOpen] = useState<boolean>(() => isMarketOpen(market));
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+
+  useEffect(() => {
+    setMarketOpen(isMarketOpen(market));
+    const timer = window.setInterval(() => {
+      setMarketOpen(isMarketOpen(market));
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [market]);
+
   // 整理已啟用的技術指標請求清單
   const activeIndicatorRequests = useMemo<IndicatorRequestItem[]>(() => {
     return Object.values(enabledIndicators)
@@ -219,31 +235,102 @@ export function ChartWorkspace({
       }));
   }, [enabledIndicators]);
 
-  const indicatorQueryKey = useMemo(
-    () => JSON.stringify(activeIndicatorRequests),
-    [activeIndicatorRequests]
-  );
-
-  // 1. 取得歷史 OHLCV K 線資料
+  // 1. 取得歷史 + 盤中即時 OHLCV K 線資料（盤中每 30 秒自動輪詢）
   const ohlcvQuery = useQuery({
     queryKey: ['ohlcv', symbol, timeframe, period],
     queryFn: () => apiClient.getOHLCV(symbol, timeframe, period),
     enabled: Boolean(symbol),
-    staleTime: 60_000,
+    staleTime: marketOpen ? 20_000 : 60_000,
+    refetchInterval: marketOpen ? 30_000 : false,
+    refetchIntervalInBackground: false,
     retry: 1,
   });
 
-  const bars: OHLCVBar[] = useMemo(() => ohlcvQuery.data?.bars ?? [], [ohlcvQuery.data]);
+  // 將左欄盤中即時報價同步微調至最後一根 K 棒，確保股價跳動與 K 線高低收一致
+  const bars: OHLCVBar[] = useMemo(() => {
+    const rawBars = ohlcvQuery.data?.bars ?? [];
+    if (
+      rawBars.length === 0 ||
+      !quote ||
+      !quote.market_open ||
+      quote.source !== 'yahoo-cors-proxy' ||
+      quote.price === null ||
+      !Number.isFinite(quote.price) ||
+      quote.price <= 0
+    ) {
+      return rawBars;
+    }
 
-  // 2. 取得啟用中的技術指標計算結果
-  const indicatorsQuery = useQuery({
-    queryKey: ['indicators-compute', symbol, timeframe, period, indicatorQueryKey],
-    queryFn: () =>
-      apiClient.computeIndicators(symbol, timeframe, activeIndicatorRequests, period),
-    enabled: Boolean(symbol) && bars.length > 0 && activeIndicatorRequests.length > 0,
-    staleTime: 60_000,
-    retry: 1,
-  });
+    const todayStr = getMarketTodayDateStr(market);
+    const livePrice = quote.price;
+    const last = rawBars[rawBars.length - 1];
+
+    if (timeframe === '1d') {
+      if (last.time === todayStr) {
+        const updatedLast: OHLCVBar = {
+          ...last,
+          close: Number(livePrice.toFixed(4)),
+          high: Number(Math.max(last.high, livePrice).toFixed(4)),
+          low: Number(Math.min(last.low, livePrice).toFixed(4)),
+          volume:
+            quote.volume !== null && Number.isFinite(quote.volume)
+              ? Math.max(last.volume, Math.round(quote.volume))
+              : last.volume,
+        };
+        return [...rawBars.slice(0, -1), updatedLast];
+      }
+      if (last.time < todayStr) {
+        const syntheticToday: OHLCVBar = {
+          time: todayStr,
+          open: Number(livePrice.toFixed(4)),
+          high: Number(livePrice.toFixed(4)),
+          low: Number(livePrice.toFixed(4)),
+          close: Number(livePrice.toFixed(4)),
+          volume:
+            quote.volume !== null && Number.isFinite(quote.volume)
+              ? Math.max(0, Math.round(quote.volume))
+              : 0,
+        };
+        return [...rawBars, syntheticToday];
+      }
+      return rawBars;
+    }
+
+    // 週線與月線：若最後一根屬於今日交易，微調最新收盤與高低價（不覆蓋累積成交量）
+    if ((timeframe === '1wk' || timeframe === '1mo') && last.time === todayStr) {
+      const updatedLast: OHLCVBar = {
+        ...last,
+        close: Number(livePrice.toFixed(4)),
+        high: Number(Math.max(last.high, livePrice).toFixed(4)),
+        low: Number(Math.min(last.low, livePrice).toFixed(4)),
+      };
+      return [...rawBars.slice(0, -1), updatedLast];
+    }
+
+    return rawBars;
+  }, [ohlcvQuery.data, quote, market, timeframe]);
+
+  // 2. 依目前 K 線同步計算所有啟用中的技術指標（確保盤中 K 棒更新時，三線紅綠燈等指標零延遲同步）
+  const indicatorComputeResult = useMemo(() => {
+    if (!symbol || bars.length === 0 || activeIndicatorRequests.length === 0) {
+      return null;
+    }
+    return apiClient.computeIndicatorsFromBars(symbol, timeframe, bars, activeIndicatorRequests);
+  }, [symbol, timeframe, bars, activeIndicatorRequests]);
+
+  const handleManualRefresh = useCallback(async () => {
+    if (!symbol || isManualRefreshing) return;
+    setIsManualRefreshing(true);
+    try {
+      const fresh = await apiClient.getOHLCV(symbol, timeframe, period, { forceRefresh: true });
+      queryClient.setQueryData(['ohlcv', symbol, timeframe, period], fresh);
+      void queryClient.invalidateQueries({ queryKey: ['quotes'] });
+    } catch {
+      void ohlcvQuery.refetch();
+    } finally {
+      setIsManualRefreshing(false);
+    }
+  }, [symbol, timeframe, period, isManualRefreshing, queryClient, ohlcvQuery]);
 
   // 3. 取得本檔專屬畫線存檔
   const drawingsQuery = useQuery({
@@ -276,6 +363,9 @@ export function ChartWorkspace({
   // 互動狀態與即時參考 Refs（避免滑鼠事件重新綁定造成抖動）
   const barsRef = useRef<OHLCVBar[]>([]);
   const barIndexMapRef = useRef<Map<string, number>>(new Map());
+  const lastViewportKeyRef = useRef<string>('');
+  const prevBarsLengthRef = useRef<number>(0);
+  const lastIndicatorLayoutRef = useRef<string>('');
   const drawingsRef = useRef<DrawingObject[]>([]);
   const drawingsMetaRef = useRef<{
     symbol: string;
@@ -814,6 +904,8 @@ export function ChartWorkspace({
     barIndexMapRef.current = idxMap;
 
     if (bars.length === 0) {
+      lastViewportKeyRef.current = '';
+      prevBarsLengthRef.current = 0;
       candleSeries.setData([]);
       volumeSeries.setData([]);
       setCrosshairReadout(null);
@@ -821,6 +913,11 @@ export function ChartWorkspace({
       syncPrimitivesState({ bars: [] });
       return;
     }
+
+    const viewportKey = `${symbol}:${timeframe}`;
+    const isNewViewport = lastViewportKeyRef.current !== viewportKey;
+    const prevRange = !isNewViewport ? chart.timeScale().getVisibleLogicalRange() : null;
+    const prevLen = prevBarsLengthRef.current;
 
     const palette = getChartPalette(themeRef.current, redUpRef.current);
 
@@ -841,20 +938,35 @@ export function ChartWorkspace({
     candleSeries.setData(candleData);
     volumeSeries.setData(volumeData);
 
-    // 預設聚焦最近約 120 根 K 棒，提供最舒適的初始看盤密度
-    if (bars.length > 130) {
-      chart.timeScale().setVisibleLogicalRange({
-        from: bars.length - 125,
-        to: bars.length + 5,
-      });
-    } else {
-      chart.timeScale().fitContent();
+    if (isNewViewport) {
+      lastViewportKeyRef.current = viewportKey;
+      // 首次載入或切換股票／週期：預設聚焦最近約 120 根 K 棒
+      if (bars.length > 130) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: bars.length - 125,
+          to: bars.length + 5,
+        });
+      } else {
+        chart.timeScale().fitContent();
+      }
+    } else if (prevRange !== null) {
+      // 同一檔股票盤中輪詢或手動刷新：保留使用者當下的縮放與拖曳位置
+      const deltaBars = bars.length - prevLen;
+      if (deltaBars > 0 && prevRange.to >= prevLen - 2) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: prevRange.from + deltaBars,
+          to: prevRange.to + deltaBars,
+        });
+      } else {
+        chart.timeScale().setVisibleLogicalRange(prevRange);
+      }
     }
+    prevBarsLengthRef.current = bars.length;
 
     // 初始化左上角最新一根 K 棒讀數
     const latest = bars[bars.length - 1];
     const prev = bars.length > 1 ? bars[bars.length - 2] : null;
-    setCrosshairReadout({
+    setCrosshairReadout((prevReadout) => ({
       time: latest.time,
       open: latest.open,
       high: latest.high,
@@ -862,25 +974,139 @@ export function ChartWorkspace({
       close: latest.close,
       volume: latest.volume,
       prevClose: prev?.close ?? null,
-      indicators: [],
-    });
+      indicators: prevReadout?.indicators ?? [],
+    }));
 
     syncPrimitivesState({ bars });
     scheduleVrvpRecalc();
-  }, [bars, syncPrimitivesState, scheduleVrvpRecalc]);
+  }, [bars, symbol, timeframe, syncPrimitivesState, scheduleVrvpRecalc]);
 
   // VRVP 開關變更時立刻重算或清空
   useEffect(() => {
     scheduleVrvpRecalc();
   }, [vrvpEnabled, scheduleVrvpRecalc]);
 
-  // 動態渲染技術指標（主圖疊加 + 多副圖 Pane + 買賣訊號 Markers）
+  // 動態渲染技術指標（主圖疊加 + 多副圖 Pane + 買賣訊號 Markers；盤中更新時原地刷新不重建 Pane）
   useEffect(() => {
     const chart = chartRef.current;
     const markersApi = markersApiRef.current;
     if (!chart) return;
 
-    // 1. 清除舊指標 series 與副圖面板
+    const results = activeIndicatorRequests.length > 0 ? (indicatorComputeResult?.results ?? []) : [];
+    if (results.length === 0 || bars.length === 0) {
+      for (const tracker of indicatorSeriesRef.current) {
+        try {
+          chart.removeSeries(tracker.series);
+        } catch {
+          // 忽略已移除之 series
+        }
+      }
+      indicatorSeriesRef.current = [];
+      lastIndicatorLayoutRef.current = '';
+
+      const existingPanes = chart.panes();
+      for (let i = existingPanes.length - 1; i >= 1; i--) {
+        try {
+          chart.removePane(i);
+        } catch {
+          // 忽略已移除之 pane
+        }
+      }
+
+      markersApi?.setMarkers([]);
+      const rootPane = chart.panes()[0];
+      rootPane?.setStretchFactor(1);
+      setCrosshairReadout((prev) => (prev ? { ...prev, indicators: [] } : prev));
+      return;
+    }
+
+    const layoutSignature = JSON.stringify(
+      results.map((ind) => ({
+        id: ind.id,
+        overlay: ind.overlay,
+        pane_group: ind.pane_group ?? null,
+        series: ind.series.map((s) => ({ key: s.key, type: s.series_type })),
+      }))
+    );
+
+    const totalSeriesCount = results.reduce((sum, ind) => sum + ind.series.length, 0);
+    const canUpdateInPlace =
+      lastIndicatorLayoutRef.current === layoutSignature &&
+      indicatorSeriesRef.current.length === totalSeriesCount;
+
+    const allMarkers: SeriesMarker<Time>[] = [];
+    for (const indicator of results) {
+      for (const m of indicator.markers ?? []) {
+        allMarkers.push({
+          time: m.time as Time,
+          position: m.position,
+          color: m.color,
+          shape: m.shape,
+          text: m.text,
+        });
+      }
+    }
+    allMarkers.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+
+    if (canUpdateInPlace) {
+      let trackerIdx = 0;
+      const updatedTrackers: IndicatorSeriesTracker[] = [];
+      for (const indicator of results) {
+        for (const sOut of indicator.series) {
+          const tracker = indicatorSeriesRef.current[trackerIdx++];
+          if (sOut.series_type === 'histogram') {
+            const histData: Array<HistogramData<Time> | WhitespaceData<Time>> = sOut.data.map((pt) =>
+              pt.value === null || pt.value === undefined || !Number.isFinite(pt.value)
+                ? { time: pt.time as Time }
+                : { time: pt.time as Time, value: pt.value, color: pt.color ?? sOut.color }
+            );
+            (tracker.series as ISeriesApi<'Histogram', Time>).setData(histData);
+          } else {
+            const lineSeries = tracker.series as ISeriesApi<'Line', Time>;
+            lineSeries.applyOptions({ color: sOut.color || '#38BDF8' });
+            const lineData: Array<LineData<Time> | WhitespaceData<Time>> = sOut.data.map((pt) =>
+              pt.value === null || pt.value === undefined || !Number.isFinite(pt.value)
+                ? { time: pt.time as Time }
+                : { time: pt.time as Time, value: pt.value, ...(pt.color ? { color: pt.color } : {}) }
+            );
+            lineSeries.setData(lineData);
+          }
+
+          let latestVal: number | null = null;
+          for (let i = sOut.data.length - 1; i >= 0; i--) {
+            const v = sOut.data[i].value;
+            if (v !== null && v !== undefined && Number.isFinite(v)) {
+              latestVal = v;
+              break;
+            }
+          }
+          updatedTrackers.push({
+            ...tracker,
+            label: sOut.label,
+            color: sOut.color,
+            latestValue: latestVal,
+          });
+        }
+      }
+
+      indicatorSeriesRef.current = updatedTrackers;
+      markersApi?.setMarkers(allMarkers);
+
+      const latestIndicators = updatedTrackers
+        .filter((t) => t.latestValue !== null && Number.isFinite(t.latestValue))
+        .map((t) => ({
+          key: t.key,
+          label: t.label,
+          color: t.color,
+          value: t.latestValue as number,
+        }));
+      setCrosshairReadout((prev) => (prev ? { ...prev, indicators: latestIndicators } : prev));
+      return;
+    }
+
+    // 結構變更時才清除並重建指標 series 與副圖面板，同時保留可視範圍
+    const savedLogicalRange = chart.timeScale().getVisibleLogicalRange();
+
     for (const tracker of indicatorSeriesRef.current) {
       try {
         chart.removeSeries(tracker.series);
@@ -890,7 +1116,6 @@ export function ChartWorkspace({
     }
     indicatorSeriesRef.current = [];
 
-    // 由後往前移除多餘副圖，只保留主圖 Pane 0
     const existingPanes = chart.panes();
     for (let i = existingPanes.length - 1; i >= 1; i--) {
       try {
@@ -900,16 +1125,6 @@ export function ChartWorkspace({
       }
     }
 
-    const results = activeIndicatorRequests.length > 0 ? (indicatorsQuery.data?.results ?? []) : [];
-    if (results.length === 0 || bars.length === 0) {
-      markersApi?.setMarkers([]);
-      const rootPane = chart.panes()[0];
-      rootPane?.setStretchFactor(1);
-      setCrosshairReadout((prev) => (prev ? { ...prev, indicators: [] } : prev));
-      return;
-    }
-
-    const allMarkers: SeriesMarker<Time>[] = [];
     const subPaneGroupMap = new Map<string, number>();
     let nextSubPaneIndex = 1;
     const trackers: IndicatorSeriesTracker[] = [];
@@ -1037,20 +1252,10 @@ export function ChartWorkspace({
           });
         }
       }
-
-      // 收集買賣訊號 Markers（如 Supertrend 或自訂均線交叉外掛）
-      for (const m of indicator.markers ?? []) {
-        allMarkers.push({
-          time: m.time as Time,
-          position: m.position,
-          color: m.color,
-          shape: m.shape,
-          text: m.text,
-        });
-      }
     }
 
     indicatorSeriesRef.current = trackers;
+    lastIndicatorLayoutRef.current = layoutSignature;
 
     // 同步將最新一期各指標讀數更新至左上角圖例
     const latestIndicators = trackers
@@ -1063,8 +1268,6 @@ export function ChartWorkspace({
       }));
     setCrosshairReadout((prev) => (prev ? { ...prev, indicators: latestIndicators } : prev));
 
-    // 依時間遞增排序後設定 Markers
-    allMarkers.sort((a, b) => String(a.time).localeCompare(String(b.time)));
     markersApi?.setMarkers(allMarkers);
 
     // 調整主圖與各副圖的相對高度比例
@@ -1078,7 +1281,11 @@ export function ChartWorkspace({
         updatedPanes[i].setStretchFactor(1);
       }
     }
-  }, [indicatorsQuery.data, activeIndicatorRequests.length, bars.length]);
+
+    if (savedLogicalRange !== null) {
+      chart.timeScale().setVisibleLogicalRange(savedLogicalRange);
+    }
+  }, [indicatorComputeResult, activeIndicatorRequests.length, bars.length]);
 
   // 輔助函式：將主圖容器座標 (x, y) 轉換成精準的 DrawingPoint
   const screenToDrawingPoint = useCallback((x: number, y: number): DrawingPoint | null => {
@@ -1479,8 +1686,54 @@ export function ChartWorkspace({
           />
         </div>
 
-        {/* 右側技術指標設定選單 */}
+        {/* 右側：即時狀態標籤、手動刷新按鈕與技術指標設定選單 */}
         <div className="flex items-center gap-2">
+          <div
+            title={
+              marketOpen
+                ? '盤中每 30 秒自動更新今日即時 K 線與技術指標'
+                : '目前為休市時段，顯示最新完整日線資料'
+            }
+            className="hidden items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2.5 py-1 text-[11px] font-medium text-slate-600 sm:inline-flex dark:border-slate-700/80 dark:bg-slate-900/80 dark:text-slate-300"
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                marketOpen
+                  ? 'animate-pulse bg-emerald-500'
+                  : 'bg-slate-400 dark:bg-slate-500'
+              }`}
+            />
+            <span>{marketOpen ? '盤中每 30 秒同步' : '已收盤'}</span>
+            {(ohlcvQuery.data?.updated_at || ohlcvQuery.dataUpdatedAt > 0) && (
+              <span className="font-num text-slate-400 dark:text-slate-500">
+                {new Date(
+                  ohlcvQuery.data?.updated_at ?? ohlcvQuery.dataUpdatedAt
+                ).toLocaleTimeString('zh-TW', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  ...(marketOpen ? { second: '2-digit' } : {}),
+                  hour12: false,
+                })}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleManualRefresh()}
+            disabled={isManualRefreshing || ohlcvQuery.isFetching}
+            title="立即刷新最新 K 線與技術指標"
+            aria-label="立即刷新 K 線"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-all duration-200 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${
+                isManualRefreshing || ohlcvQuery.isFetching ? 'animate-spin text-sky-500' : ''
+              }`}
+            />
+            <span className="hidden md:inline">刷新</span>
+          </button>
+
           <IndicatorMenu />
         </div>
       </div>

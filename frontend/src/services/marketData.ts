@@ -10,11 +10,13 @@ import type {
   TimeframeType,
 } from '../types/market';
 import { fetchJsonWithCorsFallback, fetchTextWithCorsFallback } from './corsProxy';
-import { getLocalCache, setLocalCache } from './localCache';
+import { getLocalCache, removeLocalCache, setLocalCache } from './localCache';
 import {
   detectMarket,
   getMarketStatusLabel,
+  getMarketTodayDateStr,
   isMarketOpen,
+  isMarketPostOpenSameDay,
   stripTwSuffix,
 } from './marketHours';
 import { lookupLocalSymbolInfo } from './symbolSearch';
@@ -22,8 +24,10 @@ import { lookupLocalSymbolInfo } from './symbolSearch';
 const TTL_QUOTE_OPEN_TW = 25;
 const TTL_QUOTE_OPEN_US = 45;
 const TTL_QUOTE_CLOSED = 900;
-const TTL_OHLCV_OPEN = 300;
-const TTL_OHLCV_CLOSED = 43200;
+const TTL_LIVE_BAR_OPEN = 25;
+const TTL_LIVE_BAR_POST_CLOSE = 300;
+const TTL_HIST_DAILY_OPEN = 1800;
+const TTL_HIST_DAILY_CLOSED = 43200;
 const TTL_FUNDAMENTALS = 86400;
 const TTL_NEWS = 900;
 
@@ -36,6 +40,10 @@ interface YahooChartResponse {
         longName?: string;
         currency?: string;
         regularMarketPrice?: number;
+        regularMarketTime?: number;
+        regularMarketDayHigh?: number;
+        regularMarketDayLow?: number;
+        regularMarketOpen?: number;
         chartPreviousClose?: number;
         previousClose?: number;
         regularMarketVolume?: number;
@@ -298,6 +306,12 @@ async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
       }
 
       if (price !== null) {
+        // 順便將本次 Yahoo 5 日 K 線寫入共用快取，減少中欄圖表額外向 CORS Proxy 發送請求
+        const recentDaily = parseYahooDailyBarsFromResult(result, market);
+        if (recentDaily.length > 0) {
+          setLocalCache(`yahoo_live_5d:${norm}`, recentDaily, TTL_LIVE_BAR_OPEN);
+        }
+
         const change =
           prevClose !== null && prevClose > 0 ? Number((price - prevClose).toFixed(4)) : null;
         const changePct =
@@ -391,6 +405,12 @@ async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
         prevClose = closes[closes.length - 2];
       }
       if (price !== null) {
+        // 順便將本次 Yahoo 5 日 K 線寫入共用快取，減少中欄圖表額外向 CORS Proxy 發送請求
+        const recentDaily = parseYahooDailyBarsFromResult(result, market);
+        if (recentDaily.length > 0) {
+          setLocalCache(`yahoo_live_5d:${norm}`, recentDaily, TTL_LIVE_BAR_OPEN);
+        }
+
         const change =
           prevClose !== null && prevClose > 0 ? Number((price - prevClose).toFixed(4)) : null;
         const changePct =
@@ -470,8 +490,115 @@ export async function getQuotesPure(symbols: string[]): Promise<QuotesResponse> 
 }
 
 // ========================
-// 2. 歷史 K 線（FinMind 直連優先 + Yahoo CORS Proxy 雙援）
+// 2. 歷史 K 線（FinMind 歷史日線 + Yahoo 盤中即時 K 棒雙層合成）
 // ========================
+
+type YahooChartResultItem = NonNullable<NonNullable<YahooChartResponse['chart']>['result']>[number];
+
+export function parseYahooDailyBarsFromResult(
+  result: YahooChartResultItem,
+  market: MarketType
+): OHLCVBar[] {
+  const timestamps = result.timestamp ?? [];
+  const q = result.indicators?.quote?.[0];
+  const byDate = new Map<string, OHLCVBar>();
+
+  if (q && timestamps.length > 0) {
+    for (let i = 0; i < timestamps.length; i++) {
+      const o = toFinite(q.open?.[i]);
+      const h = toFinite(q.high?.[i]);
+      const l = toFinite(q.low?.[i]);
+      const c = toFinite(q.close?.[i]);
+      const v = toFinite(q.volume?.[i]) ?? 0;
+      if (o === null || h === null || l === null || c === null) continue;
+      const dateStr = formatDateFromUnix(timestamps[i], market);
+      byDate.set(dateStr, {
+        time: dateStr,
+        open: o,
+        high: h,
+        low: l,
+        close: c,
+        volume: v,
+      });
+    }
+  }
+
+  // 若 meta 帶有盤中最新價格與時間，將其折入或補建當日進行中的 K 棒
+  const meta = result.meta;
+  const metaTime = toFinite(meta?.regularMarketTime);
+  const metaPrice = toFinite(meta?.regularMarketPrice);
+  if (metaTime !== null && metaTime > 0 && metaPrice !== null && metaPrice > 0) {
+    const metaDate = formatDateFromUnix(metaTime, market);
+    const dayHigh = toFinite(meta?.regularMarketDayHigh);
+    const dayLow = toFinite(meta?.regularMarketDayLow);
+    const dayOpen = toFinite(meta?.regularMarketOpen);
+    const metaVol = toFinite(meta?.regularMarketVolume);
+    const existing = byDate.get(metaDate);
+
+    if (existing) {
+      byDate.set(metaDate, {
+        time: metaDate,
+        open: existing.open,
+        high: Math.max(existing.high, dayHigh ?? metaPrice, metaPrice),
+        low: Math.min(existing.low, dayLow ?? metaPrice, metaPrice),
+        close: metaPrice,
+        volume: Math.max(existing.volume, metaVol ?? 0),
+      });
+    } else {
+      const openVal = dayOpen !== null && dayOpen > 0 ? dayOpen : metaPrice;
+      byDate.set(metaDate, {
+        time: metaDate,
+        open: openVal,
+        high: Math.max(dayHigh ?? metaPrice, openVal, metaPrice),
+        low: Math.min(dayLow ?? metaPrice, openVal, metaPrice),
+        close: metaPrice,
+        volume: Math.max(0, metaVol ?? 0),
+      });
+    }
+  }
+
+  return sanitizeAndSortBars(Array.from(byDate.values()));
+}
+
+export function mergeDailyBars(
+  histBars: OHLCVBar[],
+  liveBars: OHLCVBar[],
+  preferLiveDate?: string
+): OHLCVBar[] {
+  const byDate = new Map<string, OHLCVBar>();
+  for (const hb of histBars) {
+    byDate.set(hb.time, hb);
+  }
+  for (const lb of liveBars) {
+    if (!byDate.has(lb.time) || (preferLiveDate && lb.time >= preferLiveDate)) {
+      byDate.set(lb.time, lb);
+    }
+  }
+  return sanitizeAndSortBars(Array.from(byDate.values()));
+}
+
+async function fetchYahooRecentDailyBars(
+  symbol: string,
+  market: MarketType,
+  forceRefresh = false
+): Promise<OHLCVBar[]> {
+  const norm = symbol.trim().toUpperCase();
+  const cacheKey = `yahoo_live_5d:${norm}`;
+  if (!forceRefresh) {
+    const cached = getLocalCache<OHLCVBar[]>(cacheKey, false);
+    if (cached.data && cached.data.length > 0) {
+      return cached.data;
+    }
+  }
+
+  const result = await fetchYahooChart(norm, '5d', '1d');
+  const bars = parseYahooDailyBarsFromResult(result, market);
+  if (bars.length > 0) {
+    const ttl = isMarketOpen(market) ? TTL_LIVE_BAR_OPEN : TTL_LIVE_BAR_POST_CLOSE;
+    setLocalCache(cacheKey, bars, ttl);
+  }
+  return bars;
+}
 
 async function fetchYahooBars(
   symbol: string,
@@ -487,6 +614,10 @@ async function fetchYahooBars(
         : period;
 
   const result = await fetchYahooChart(symbol, effectiveRange, timeframe);
+  if (timeframe === '1d') {
+    return parseYahooDailyBarsFromResult(result, market);
+  }
+
   const timestamps = result.timestamp ?? [];
   const q = result.indicators?.quote?.[0];
   if (!q || timestamps.length === 0) return [];
@@ -514,43 +645,65 @@ async function fetchYahooBars(
 export async function getOHLCVPure(
   symbol: string,
   timeframe: TimeframeType = '1d',
-  period = '2y'
+  period = '2y',
+  options?: { forceRefresh?: boolean }
 ): Promise<OHLCVResponse> {
   const norm = symbol.trim().toUpperCase();
   const market = detectMarket(norm);
   const open = isMarketOpen(market);
-  const ttl = open ? TTL_OHLCV_OPEN : TTL_OHLCV_CLOSED;
+  const postOpenSameDay = isMarketPostOpenSameDay(market);
+  const forceRefresh = Boolean(options?.forceRefresh);
   const cacheKey = `ohlcv:${norm}:${timeframe}:${period}`;
 
-  const fresh = getLocalCache<OHLCVResponse>(cacheKey, false);
-  if (fresh.data && fresh.data.bars.length > 0) {
-    return { ...fresh.data, stale: false };
+  if (forceRefresh) {
+    removeLocalCache(`quote:${norm}`);
+  } else {
+    const fresh = getLocalCache<OHLCVResponse>(cacheKey, false);
+    if (fresh.data && fresh.data.bars.length > 0) {
+      return { ...fresh.data, stale: false };
+    }
   }
 
   const localInfo = lookupLocalSymbolInfo(norm);
   const effectivePeriod =
     timeframe === '1wk' ? '5y' : timeframe === '1mo' ? '10y' : period;
-  let bars: OHLCVBar[] = [];
+  const histCacheKey = `hist_daily:${norm}:${effectivePeriod}`;
+
+  let histDaily: OHLCVBar[] = [];
   let source = 'finmind';
 
-  // 1. 優先透過 FinMind 直連（無 CORS 阻擋、快速穩定），支援台股與美股
-  try {
-    const daily =
-      market === 'TW'
-        ? await fetchFinMindTwDailyBars(norm, effectivePeriod)
-        : await fetchFinMindUsDailyBars(norm, effectivePeriod);
-    if (daily.length > 0) {
-      bars = resampleBars(daily, timeframe);
-      source = 'finmind';
+  // 第一層：優先取得 FinMind 歷史日線（免 CORS Proxy、穩定快速，並長效快取）
+  if (!forceRefresh) {
+    const cachedHist = getLocalCache<OHLCVBar[]>(histCacheKey, false);
+    if (cachedHist.data && cachedHist.data.length > 0) {
+      histDaily = cachedHist.data;
     }
-  } catch {
-    // 失敗則退回 Yahoo Finance CORS Proxy
   }
 
-  // 2. 若 FinMind 未收錄該標的，改由 Yahoo Finance CORS Proxy 抓取
-  if (bars.length === 0) {
+  if (histDaily.length === 0) {
     try {
-      bars = await fetchYahooBars(norm, market, timeframe, period);
+      const daily =
+        market === 'TW'
+          ? await fetchFinMindTwDailyBars(norm, effectivePeriod)
+          : await fetchFinMindUsDailyBars(norm, effectivePeriod);
+      if (daily.length > 0) {
+        histDaily = daily;
+        source = 'finmind';
+        setLocalCache(
+          histCacheKey,
+          histDaily,
+          open ? TTL_HIST_DAILY_OPEN : TTL_HIST_DAILY_CLOSED
+        );
+      }
+    } catch {
+      // FinMind 失敗則退回 Yahoo Finance
+    }
+  }
+
+  // 若 FinMind 未收錄該標的，改由 Yahoo Finance 抓取完整歷史日線
+  if (histDaily.length === 0) {
+    try {
+      histDaily = await fetchYahooBars(norm, market, '1d', effectivePeriod);
       source = 'yahoo-finance';
     } catch (err) {
       const stale = getLocalCache<OHLCVResponse>(cacheKey, true);
@@ -561,6 +714,36 @@ export async function getOHLCVPure(
     }
   }
 
+  // 第二層：盤中或剛收盤空窗期，疊加 Yahoo 近 5 日最新 K 棒，即時補齊今日進行中的 K 棒
+  const todayStr = getMarketTodayDateStr(market);
+  const latestHistDate = histDaily[histDaily.length - 1]?.time ?? '';
+  const needsLiveOverlay =
+    open ||
+    (postOpenSameDay && latestHistDate < todayStr) ||
+    (forceRefresh && postOpenSameDay);
+
+  let mergedDaily = histDaily;
+  let isLive = false;
+
+  if (needsLiveOverlay) {
+    try {
+      const liveBars = await fetchYahooRecentDailyBars(norm, market, forceRefresh);
+      if (liveBars.length > 0) {
+        const merged = mergeDailyBars(histDaily, liveBars, open ? todayStr : undefined);
+        const latestMergedDate = merged[merged.length - 1]?.time ?? '';
+        if (merged.length > histDaily.length || latestMergedDate >= todayStr) {
+          source = source === 'finmind' ? 'finmind+yahoo-live' : source;
+          isLive = open && latestMergedDate === todayStr;
+        }
+        mergedDaily = merged;
+      }
+    } catch {
+      // Yahoo 暫時失敗時仍保留既有歷史日線，不中斷看盤
+    }
+  }
+
+  const bars = resampleBars(mergedDaily, timeframe);
+  const nowIso = new Date().toISOString();
   const payload: OHLCVResponse = {
     symbol: norm,
     name: localInfo.name,
@@ -570,8 +753,17 @@ export async function getOHLCVPure(
     source,
     stale: false,
     cached_at: null,
+    is_live: isLive,
+    updated_at: nowIso,
   };
+
   if (bars.length > 0) {
+    const latestBarDate = mergedDaily[mergedDaily.length - 1]?.time ?? '';
+    const ttl = open
+      ? TTL_LIVE_BAR_OPEN
+      : postOpenSameDay && latestBarDate < todayStr
+        ? TTL_LIVE_BAR_POST_CLOSE
+        : TTL_HIST_DAILY_CLOSED;
     setLocalCache(cacheKey, payload, ttl);
   }
   return payload;

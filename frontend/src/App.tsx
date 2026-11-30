@@ -522,6 +522,7 @@ export default function App() {
             symbol={selectedSymbol}
             market={selectedMarket}
             symbolName={selectedSymbolName}
+            quote={selectedQuote}
             onDrawingsSyncConflict={handleDrawingsSyncConflict}
           />
         </main>

@@ -75,7 +75,7 @@ interface AppStore {
 }
 
 const DEFAULT_ENABLED_INDICATORS: Record<string, ActiveIndicatorConfig> = {
-  sma: { id: 'sma', enabled: true, params: { p1: 5, p2: 20, p3: 60 } },
+  sma: { id: 'sma', enabled: true, params: { p1: 5, p2: 20, p3: 60, p4: 200 } },
   ema: { id: 'ema', enabled: false, params: { p1: 12, p2: 26 } },
   supertrend: { id: 'supertrend', enabled: false, params: { period: 10, multiplier: 3 } },
   macd: { id: 'macd', enabled: true, params: { fast: 12, slow: 26, signal: 9 } },

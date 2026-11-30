@@ -13,10 +13,10 @@ export const BUILTIN_AND_CUSTOM_INDICATORS: IndicatorMetadata[] = [
   {
     id: 'sma',
     name: 'SMA 簡單移動平均線',
-    description: '於主圖疊加短／中／長期三條簡單移動平均線',
+    description: '於主圖疊加四條簡單移動平均線，掌握短中長期與年線趨勢',
     category: 'builtin',
     overlay: true,
-    default_params: { p1: 5, p2: 20, p3: 60 },
+    default_params: { p1: 5, p2: 20, p3: 60, p4: 200 },
   },
   {
     id: 'ema',
@@ -117,14 +117,16 @@ function computeSmaIndicator(bars: OHLCVBar[], params: Record<string, number>): 
   const p1 = Math.max(1, Math.round(params.p1 ?? 5));
   const p2 = Math.max(1, Math.round(params.p2 ?? 20));
   const p3 = Math.max(1, Math.round(params.p3 ?? 60));
+  const p4 = Math.max(1, Math.round(params.p4 ?? 200));
   return {
     id: 'sma',
     name: 'SMA 移動平均線',
     overlay: true,
     series: [
-      { key: `ma${p1}`, label: `MA${p1}`, series_type: 'line', color: '#F59E0B', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcSma(closes, p1)) },
-      { key: `ma${p2}`, label: `MA${p2}`, series_type: 'line', color: '#38BDF8', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcSma(closes, p2)) },
-      { key: `ma${p3}`, label: `MA${p3}`, series_type: 'line', color: '#A855F7', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcSma(closes, p3)) },
+      { key: 'sma_1', label: `MA${p1}`, series_type: 'line', color: '#F59E0B', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcSma(closes, p1)) },
+      { key: 'sma_2', label: `MA${p2}`, series_type: 'line', color: '#38BDF8', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcSma(closes, p2)) },
+      { key: 'sma_3', label: `MA${p3}`, series_type: 'line', color: '#A855F7', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcSma(closes, p3)) },
+      { key: 'sma_4', label: `MA${p4}`, series_type: 'line', color: '#EC4899', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcSma(closes, p4)) },
     ],
     markers: [],
     reference_lines: [],
