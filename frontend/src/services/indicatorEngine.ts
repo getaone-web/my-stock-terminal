@@ -489,15 +489,23 @@ function computeTripleSupertrend(
   const r2 = calcSupertrendRaw(bars, atrPeriod2, factor2);
   const r3 = calcSupertrendRaw(bars, atrPeriod3, factor3);
 
+  // Lightweight Charts v5 的 walkLine() 畫 (i -> i+1) 線段時採用起點 items[i].color，
+  // 而 TradingView Pine Script plot() 採用終點當日 color[i+1]。
+  // 將第 i 點的 color 對齊為 dirs[i+1]（最後一點用 dirs[n-1]），即可與 TradingView 100% 一致且無錯色或斷口。
   const buildColoredLine = (raw: { values: Array<number | null>; dirs: number[] }): IndicatorLinePoint[] =>
     bars.map((b, i) => {
-      const flipped = i > 0 && raw.dirs[i] !== raw.dirs[i - 1];
+      const segDir = i < bars.length - 1 ? raw.dirs[i + 1] : raw.dirs[i];
       return {
         time: b.time,
         value: raw.values[i],
-        color: flipped ? 'rgba(0, 0, 0, 0)' : raw.dirs[i] < 0 ? '#22C55E' : '#EF4444',
+        color: segDir < 0 ? '#22C55E' : '#EF4444',
       };
     });
+
+  const latestColor = (raw: { dirs: number[] }): string => {
+    const lastDir = raw.dirs.length > 0 ? raw.dirs[raw.dirs.length - 1] : -1;
+    return lastDir < 0 ? '#22C55E' : '#EF4444';
+  };
 
   const warmup = Math.max(atrPeriod1, atrPeriod2, atrPeriod3);
   const markers: IndicatorMarker[] = [];
@@ -514,7 +522,7 @@ function computeTripleSupertrend(
         position: 'belowBar',
         color: '#22C55E',
         shape: 'arrowUp',
-        text: '三線翻綠',
+        text: '',
       });
     } else if (allRed && !prevAllRed) {
       markers.push({
@@ -522,7 +530,7 @@ function computeTripleSupertrend(
         position: 'aboveBar',
         color: '#EF4444',
         shape: 'arrowDown',
-        text: '三線翻紅',
+        text: '',
       });
     }
   }
@@ -532,9 +540,9 @@ function computeTripleSupertrend(
     name: '三線紅綠燈 Supertrend',
     overlay: true,
     series: [
-      { key: 'st1', label: `ST1(${factor1})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r1) },
-      { key: 'st2', label: `ST2(${factor2})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r2) },
-      { key: 'st3', label: `ST3(${factor3})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r3) },
+      { key: 'st1', label: `ST1(${factor1})`, series_type: 'line', color: latestColor(r1), line_width: 2, line_style: 'solid', data: buildColoredLine(r1) },
+      { key: 'st2', label: `ST2(${factor2})`, series_type: 'line', color: latestColor(r2), line_width: 2, line_style: 'solid', data: buildColoredLine(r2) },
+      { key: 'st3', label: `ST3(${factor3})`, series_type: 'line', color: latestColor(r3), line_width: 2, line_style: 'solid', data: buildColoredLine(r3) },
     ],
     markers,
     reference_lines: [],

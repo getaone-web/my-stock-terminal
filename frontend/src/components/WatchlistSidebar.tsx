@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Check,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
@@ -16,6 +18,7 @@ import type {
   QuoteItem,
   QuotesResponse,
   SearchResultItem,
+  UserPreferences,
 } from '../types/market';
 import {
   formatPercent,
@@ -29,6 +32,7 @@ export interface WatchlistSidebarProps {
   onAddSymbol: (item: SearchResultItem) => void;
   onRemoveSymbol: (symbol: string) => void;
   onQuotesUpdate?: (data: QuotesResponse | undefined, isLoading: boolean) => void;
+  onPersistPreferences?: (patch: Partial<UserPreferences>) => void;
 }
 
 const MARKET_FILTER_OPTIONS: { value: 'ALL' | MarketType; label: string }[] = [
@@ -42,12 +46,15 @@ export function WatchlistSidebar({
   onAddSymbol,
   onRemoveSymbol,
   onQuotesUpdate,
+  onPersistPreferences,
 }: WatchlistSidebarProps) {
   const watchlistState = useAppStore((s) => s.watchlistState);
   const selectedSymbol = useAppStore((s) => s.selectedSymbol);
   const setSelectedSymbol = useAppStore((s) => s.setSelectedSymbol);
   const marketFilter = useAppStore((s) => s.marketFilter);
   const setMarketFilter = useAppStore((s) => s.setMarketFilter);
+  const leftPanelCompact = useAppStore((s) => s.leftPanelCompact);
+  const setLeftPanelCompact = useAppStore((s) => s.setLeftPanelCompact);
   const isRedUp = useAppStore((s) => s.isRedUp);
 
   const [searchInput, setSearchInput] = useState('');
@@ -204,10 +211,129 @@ export function WatchlistSidebar({
 
   const anyMarketOpen = quotesQuery.data?.any_market_open ?? false;
 
+  const handleToggleCompact = (nextCompact: boolean) => {
+    setLeftPanelCompact(nextCompact);
+    onPersistPreferences?.({ left_panel_compact: nextCompact });
+  };
+
+  const handleExpandAndSearch = () => {
+    handleToggleCompact(false);
+    window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 60);
+  };
+
+  if (leftPanelCompact) {
+    return (
+      <aside
+        aria-label="自選股極窄清單面板"
+        className="flex w-[112px] shrink-0 flex-col border-r border-[#E2E8F0] bg-white transition-all duration-200 dark:border-[#263142] dark:bg-[#111827]"
+      >
+        {/* 極窄條頂部控制列 */}
+        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-2 py-2 dark:border-[#263142]">
+          <button
+            type="button"
+            onClick={handleExpandAndSearch}
+            title="展開並搜尋股票"
+            aria-label="展開並搜尋股票"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void quotesQuery.refetch()}
+            disabled={quotesQuery.isFetching}
+            title="重新整理報價"
+            aria-label="重新整理報價"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${quotesQuery.isFetching ? 'animate-spin' : ''}`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleToggleCompact(false)}
+            title="展開左側自選股欄"
+            aria-label="展開左側自選股欄"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
+          >
+            <PanelLeftOpen className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* 極窄條自選股清單：只顯示代碼、最新價與漲跌幅 */}
+        <div className="flex-1 overflow-y-auto">
+          {filteredItems.length === 0 ? (
+            <div className="px-2 py-8 text-center text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+              無標的
+            </div>
+          ) : (
+            <ul className="divide-y divide-[#E2E8F0]/70 dark:divide-[#263142]/60">
+              {filteredItems.map((item) => {
+                const quote = quotesMap.get(item.symbol);
+                const isSelected = selectedSymbol === item.symbol;
+                const redUp = isRedUp(item.market);
+                const changeColors = getChangeColorClasses(
+                  quote?.change_percent ?? quote?.change,
+                  redUp
+                );
+                const priceText = formatPrice(quote?.price, item.market, quote?.currency);
+                const pctText = formatPercent(quote?.change_percent);
+                const displayName = quote?.name || item.name;
+
+                return (
+                  <li key={item.symbol}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSymbol(item.symbol)}
+                      title={`${item.symbol} ${displayName}｜${priceText} (${pctText})`}
+                      className={`relative flex w-full cursor-pointer flex-col gap-0.5 px-2 py-2 text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                        isSelected
+                          ? 'bg-[#2563EB]/10 dark:bg-[#38BDF8]/12'
+                          : 'hover:bg-[#F8FAFC] active:bg-[#F1F5F9] dark:hover:bg-[#1E293B]/55 dark:active:bg-[#1E293B]'
+                      }`}
+                    >
+                      {isSelected && (
+                        <span className="absolute top-1 bottom-1 left-0 w-[3px] rounded-r-full bg-[#2563EB] dark:bg-[#38BDF8]" />
+                      )}
+                      <span
+                        className={`font-num truncate text-[11px] font-semibold ${
+                          isSelected
+                            ? 'text-[#2563EB] dark:text-[#38BDF8]'
+                            : 'text-[#0F172A] dark:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {item.symbol}
+                      </span>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-num truncate text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                          {priceText}
+                        </span>
+                        <span
+                          className={`font-num shrink-0 rounded px-1 py-[0.5px] text-[9.5px] font-semibold ${changeColors.badge}`}
+                        >
+                          {pctText}
+                        </span>
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside
       aria-label="自選股清單面板"
-      className="flex w-[280px] shrink-0 flex-col border-r border-[#E2E8F0] bg-white dark:border-[#263142] dark:bg-[#111827]"
+      className="flex w-[280px] shrink-0 flex-col border-r border-[#E2E8F0] bg-white transition-all duration-200 dark:border-[#263142] dark:bg-[#111827]"
     >
       {/* 頂部即時搜尋框 */}
       <div
@@ -365,18 +491,29 @@ export function WatchlistSidebar({
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => void quotesQuery.refetch()}
-            disabled={quotesQuery.isFetching}
-            title="手動重新整理全部報價"
-            aria-label="重新整理報價"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${quotesQuery.isFetching ? 'animate-spin' : ''}`}
-            />
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => void quotesQuery.refetch()}
+              disabled={quotesQuery.isFetching}
+              title="手動重新整理全部報價"
+              aria-label="重新整理報價"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${quotesQuery.isFetching ? 'animate-spin' : ''}`}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleCompact(true)}
+              title="縮小為極窄自選股條"
+              aria-label="縮小為極窄自選股條"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* 智慧輪詢狀態小字 */}

@@ -23,6 +23,7 @@ interface AppStore {
   // 介面偏好設定
   theme: ThemeType;
   colorMode: ColorModeType;
+  leftPanelCompact: boolean;
   rightPanelOpen: boolean;
   activeRightTab: 'fundamentals' | 'news';
 
@@ -47,6 +48,8 @@ interface AppStore {
   setTheme: (theme: ThemeType) => void;
   toggleTheme: () => void;
   setColorMode: (mode: ColorModeType) => void;
+  setLeftPanelCompact: (compact: boolean) => void;
+  toggleLeftPanelCompact: () => void;
   setRightPanelOpen: (open: boolean) => void;
   toggleRightPanel: () => void;
   setActiveRightTab: (tab: 'fundamentals' | 'news') => void;
@@ -83,6 +86,7 @@ const DEFAULT_ENABLED_INDICATORS: Record<string, ActiveIndicatorConfig> = {
 export const useAppStore = create<AppStore>((set, get) => ({
   theme: 'dark',
   colorMode: 'by_market',
+  leftPanelCompact: false,
   rightPanelOpen: true,
   activeRightTab: 'fundamentals',
 
@@ -111,6 +115,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     get().setTheme(next);
   },
   setColorMode: (colorMode) => set({ colorMode }),
+  setLeftPanelCompact: (leftPanelCompact) => set({ leftPanelCompact }),
+  toggleLeftPanelCompact: () => set((s) => ({ leftPanelCompact: !s.leftPanelCompact })),
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
   setActiveRightTab: (activeRightTab) => set({ activeRightTab }),
@@ -129,6 +135,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         watchlistState,
         theme: prefs?.theme ?? s.theme,
         colorMode: prefs?.color_mode ?? s.colorMode,
+        leftPanelCompact: prefs?.left_panel_compact ?? s.leftPanelCompact,
         rightPanelOpen: prefs?.right_panel_open ?? s.rightPanelOpen,
         selectedSymbol: hasSelected ? s.selectedSymbol : fallbackSymbol,
         enabledIndicators: watchlistState.indicators ?? s.enabledIndicators,

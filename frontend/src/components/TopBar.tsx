@@ -12,6 +12,8 @@ import {
   FolderOpen,
   KeyRound,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
@@ -171,6 +173,8 @@ export function TopBar({
   const setColorMode = useAppStore((s) => s.setColorMode);
   const timeframe = useAppStore((s) => s.timeframe);
   const setTimeframe = useAppStore((s) => s.setTimeframe);
+  const leftPanelCompact = useAppStore((s) => s.leftPanelCompact);
+  const toggleLeftPanelCompact = useAppStore((s) => s.toggleLeftPanelCompact);
   const rightPanelOpen = useAppStore((s) => s.rightPanelOpen);
   const toggleRightPanel = useAppStore((s) => s.toggleRightPanel);
   const syncStatus = useAppStore((s) => s.syncStatus);
@@ -236,6 +240,12 @@ export function TopBar({
     onPersistPreferences({ theme: nextTheme });
   };
 
+  const handleToggleLeftPanelCompact = () => {
+    const nextCompact = !leftPanelCompact;
+    toggleLeftPanelCompact();
+    onPersistPreferences({ left_panel_compact: nextCompact });
+  };
+
   const handleToggleRightPanel = () => {
     const nextOpen = !rightPanelOpen;
     toggleRightPanel();
@@ -263,8 +273,27 @@ export function TopBar({
 
   return (
     <header className="relative z-40 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-white px-4 dark:border-[#263142] dark:bg-[#111827]">
-      {/* 左側：品牌標誌 + 目前選中標的即時報價列 */}
+      {/* 左側：左側欄縮小鈕 + 品牌標誌 + 目前選中標的即時報價列 */}
       <div className="flex min-w-0 items-center gap-3.5">
+        <button
+          type="button"
+          onClick={handleToggleLeftPanelCompact}
+          title={leftPanelCompact ? '展開左側自選股欄' : '縮小左側自選股欄'}
+          aria-label={leftPanelCompact ? '展開左側自選股欄' : '縮小左側自選股欄'}
+          aria-pressed={leftPanelCompact}
+          className={`flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+            leftPanelCompact
+              ? 'border-[#2563EB]/30 bg-[#2563EB]/10 text-[#2563EB] hover:bg-[#2563EB]/15 dark:border-[#38BDF8]/30 dark:bg-[#38BDF8]/10 dark:text-[#38BDF8] dark:hover:bg-[#38BDF8]/15'
+              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:border-[#263142] dark:bg-[#1E293B]/60 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
+          }`}
+        >
+          {leftPanelCompact ? (
+            <PanelLeftOpen className="h-4 w-4" />
+          ) : (
+            <PanelLeftClose className="h-4 w-4" />
+          )}
+        </button>
+
         {/* StockPulse 品牌標誌 */}
         <div className="flex shrink-0 items-center gap-2 select-none">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#2563EB]/10 text-[#2563EB] dark:bg-[#38BDF8]/15 dark:text-[#38BDF8]">

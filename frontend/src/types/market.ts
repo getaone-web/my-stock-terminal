@@ -197,6 +197,7 @@ export interface UserPreferences {
   polling_interval_sec: number;
   default_timeframe: TimeframeType;
   right_panel_open: boolean;
+  left_panel_compact?: boolean;
 }
 
 export interface SavedIndicatorConfig {

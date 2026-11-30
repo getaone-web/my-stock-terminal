@@ -513,6 +513,7 @@ export default function App() {
           onAddSymbol={handleAddSymbol}
           onRemoveSymbol={handleRemoveSymbol}
           onQuotesUpdate={handleQuotesUpdate}
+          onPersistPreferences={handlePersistPreferences}
         />
 
         {/* 中欄：TradingView 互動 K 線與繪圖工作區 */}

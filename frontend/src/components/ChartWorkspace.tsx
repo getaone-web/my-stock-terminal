@@ -986,7 +986,7 @@ export function ChartWorkspace({
               crosshairMarkerVisible: true,
               crosshairMarkerRadius: 3,
               priceLineVisible: false,
-              lastValueVisible: !indicator.overlay,
+              lastValueVisible: !indicator.overlay || indicator.id === 'triple_supertrend',
             },
             targetPaneIndex
           );
