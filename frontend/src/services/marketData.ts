@@ -1,0 +1,923 @@
+import type {
+  FundamentalData,
+  MarketType,
+  NewsItem,
+  NewsResponse,
+  OHLCVBar,
+  OHLCVResponse,
+  QuoteItem,
+  QuotesResponse,
+  TimeframeType,
+} from '../types/market';
+import { fetchJsonWithCorsFallback, fetchTextWithCorsFallback } from './corsProxy';
+import { getLocalCache, setLocalCache } from './localCache';
+import {
+  detectMarket,
+  getMarketStatusLabel,
+  isMarketOpen,
+  stripTwSuffix,
+} from './marketHours';
+import { lookupLocalSymbolInfo } from './symbolSearch';
+
+const TTL_QUOTE_OPEN_TW = 25;
+const TTL_QUOTE_OPEN_US = 45;
+const TTL_QUOTE_CLOSED = 900;
+const TTL_OHLCV_OPEN = 300;
+const TTL_OHLCV_CLOSED = 43200;
+const TTL_FUNDAMENTALS = 86400;
+const TTL_NEWS = 900;
+
+interface YahooChartResponse {
+  chart?: {
+    result?: Array<{
+      meta?: {
+        symbol?: string;
+        shortName?: string;
+        longName?: string;
+        currency?: string;
+        regularMarketPrice?: number;
+        chartPreviousClose?: number;
+        previousClose?: number;
+        regularMarketVolume?: number;
+        fiftyTwoWeekHigh?: number;
+        fiftyTwoWeekLow?: number;
+      };
+      timestamp?: number[];
+      indicators?: {
+        quote?: Array<{
+          open?: Array<number | null>;
+          high?: Array<number | null>;
+          low?: Array<number | null>;
+          close?: Array<number | null>;
+          volume?: Array<number | null>;
+        }>;
+      };
+    }>;
+  };
+}
+
+interface FinMindResponse {
+  status?: number;
+  data?: Array<Record<string, unknown>>;
+}
+
+function toFinite(val: unknown): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'object' && val !== null && 'raw' in val) {
+    return toFinite((val as { raw?: unknown }).raw);
+  }
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatDateFromUnix(sec: number, market: MarketType): string {
+  const tz = market === 'TW' ? 'Asia/Taipei' : 'America/New_York';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(sec * 1000));
+  const y = parts.find((p) => p.type === 'year')?.value ?? '1970';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${y}-${m}-${d}`;
+}
+
+function sanitizeAndSortBars(bars: OHLCVBar[]): OHLCVBar[] {
+  const byDate = new Map<string, OHLCVBar>();
+  for (const b of bars) {
+    const t = (b.time || '').trim().slice(0, 10);
+    if (t.length !== 10) continue;
+    if (
+      !Number.isFinite(b.open) ||
+      !Number.isFinite(b.high) ||
+      !Number.isFinite(b.low) ||
+      !Number.isFinite(b.close) ||
+      b.open <= 0 ||
+      b.high <= 0 ||
+      b.low <= 0 ||
+      b.close <= 0
+    ) {
+      continue;
+    }
+    byDate.set(t, {
+      time: t,
+      open: Number(b.open.toFixed(4)),
+      high: Number(Math.max(b.high, b.open, b.close).toFixed(4)),
+      low: Number(Math.min(b.low, b.open, b.close).toFixed(4)),
+      close: Number(b.close.toFixed(4)),
+      volume: Math.max(0, Number.isFinite(b.volume) ? Math.round(b.volume) : 0),
+    });
+  }
+  return Array.from(byDate.values()).sort((a, b) => a.time.localeCompare(b.time));
+}
+
+function getIsoWeekKey(dateStr: string): string {
+  const dt = new Date(`${dateStr}T00:00:00Z`);
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((dt.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function resampleBars(dailyBars: OHLCVBar[], timeframe: TimeframeType): OHLCVBar[] {
+  const cleaned = sanitizeAndSortBars(dailyBars);
+  if (timeframe === '1d' || cleaned.length === 0) return cleaned;
+
+  const buckets = new Map<string, OHLCVBar[]>();
+  for (const bar of cleaned) {
+    const key = timeframe === '1wk' ? getIsoWeekKey(bar.time) : bar.time.slice(0, 7);
+    const arr = buckets.get(key);
+    if (arr) arr.push(bar);
+    else buckets.set(key, [bar]);
+  }
+
+  const resampled: OHLCVBar[] = [];
+  for (const group of buckets.values()) {
+    const first = group[0];
+    const last = group[group.length - 1];
+    let high = first.high;
+    let low = first.low;
+    let vol = 0;
+    for (const item of group) {
+      if (item.high > high) high = item.high;
+      if (item.low < low) low = item.low;
+      vol += item.volume;
+    }
+    resampled.push({
+      time: last.time,
+      open: first.open,
+      high,
+      low,
+      close: last.close,
+      volume: vol,
+    });
+  }
+  return sanitizeAndSortBars(resampled);
+}
+
+async function fetchYahooChart(symbol: string, range: string, interval: string) {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+    symbol
+  )}?range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}&includePrePost=false`;
+
+  const { data } = await fetchJsonWithCorsFallback<YahooChartResponse>(url, {
+    timeoutMs: 4500,
+  });
+  const result = data.chart?.result?.[0];
+  if (!result) {
+    throw new Error(`Yahoo Finance 查無 ${symbol} 資料`);
+  }
+  return result;
+}
+
+function periodStartDateStr(period: string): string {
+  const daysMap: Record<string, number> = {
+    '14d': 18,
+    '1mo': 35,
+    '3mo': 95,
+    '6mo': 185,
+    '1y': 370,
+    '2y': 740,
+    '5y': 1840,
+    '10y': 3660,
+  };
+  const days = daysMap[period] ?? 740;
+  const d = new Date(Date.now() - days * 86400 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
+/** 直連 FinMind REST API v4 抓取台股日 K 線（原生支援 CORS，免 Proxy） */
+async function fetchFinMindTwDailyBars(symbol: string, period: string): Promise<OHLCVBar[]> {
+  const stockId = stripTwSuffix(symbol);
+  const start = periodStartDateStr(period);
+  const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=${encodeURIComponent(
+    stockId
+  )}&start_date=${encodeURIComponent(start)}`;
+
+  const { data } = await fetchJsonWithCorsFallback<FinMindResponse>(url, {
+    allowDirectFirst: true,
+    timeoutMs: 7000,
+  });
+  if (data.status !== 200 || !Array.isArray(data.data)) {
+    throw new Error('FinMind 回傳無效台股 K 線資料');
+  }
+
+  const bars: OHLCVBar[] = [];
+  for (const row of data.data) {
+    const t = String(row.date || '').slice(0, 10);
+    const o = toFinite(row.open);
+    const h = toFinite(row.max);
+    const l = toFinite(row.min);
+    const c = toFinite(row.close);
+    const v = toFinite(row.Trading_Volume) ?? 0;
+    if (t && o !== null && h !== null && l !== null && c !== null) {
+      bars.push({ time: t, open: o, high: h, low: l, close: c, volume: v });
+    }
+  }
+  return sanitizeAndSortBars(bars);
+}
+
+/** 直連 FinMind REST API v4 抓取美股日 K 線（原生支援 CORS，免 Proxy） */
+async function fetchFinMindUsDailyBars(symbol: string, period: string): Promise<OHLCVBar[]> {
+  const start = periodStartDateStr(period);
+  const url = `https://api.finmindtrade.com/api/v4/data?dataset=USStockPrice&data_id=${encodeURIComponent(
+    symbol.trim().toUpperCase()
+  )}&start_date=${encodeURIComponent(start)}`;
+
+  const { data } = await fetchJsonWithCorsFallback<FinMindResponse>(url, {
+    allowDirectFirst: true,
+    timeoutMs: 7000,
+  });
+  if (data.status !== 200 || !Array.isArray(data.data)) {
+    throw new Error('FinMind 回傳無效美股 K 線資料');
+  }
+
+  const bars: OHLCVBar[] = [];
+  for (const row of data.data) {
+    const t = String(row.date || '').slice(0, 10);
+    const o = toFinite(row.Open) ?? toFinite(row.open);
+    const h = toFinite(row.High) ?? toFinite(row.high);
+    const l = toFinite(row.Low) ?? toFinite(row.low);
+    const c = toFinite(row.Close) ?? toFinite(row.close);
+    const v = toFinite(row.Volume) ?? toFinite(row.volume) ?? 0;
+    if (t && o !== null && h !== null && l !== null && c !== null) {
+      bars.push({ time: t, open: o, high: h, low: l, close: c, volume: v });
+    }
+  }
+  return sanitizeAndSortBars(bars);
+}
+
+// ========================
+// 1. 報價輪詢（FinMind 直連 + Yahoo Proxy 互補 + localStorage 快取）
+// ========================
+
+async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
+  const norm = symbol.trim().toUpperCase();
+  const market = detectMarket(norm);
+  const open = isMarketOpen(market);
+  const ttl = open
+    ? market === 'TW'
+      ? TTL_QUOTE_OPEN_TW
+      : TTL_QUOTE_OPEN_US
+    : TTL_QUOTE_CLOSED;
+  const cacheKey = `quote:${norm}`;
+
+  const fresh = getLocalCache<QuoteItem>(cacheKey, false);
+  if (fresh.data && fresh.data.price !== null) {
+    return {
+      ...fresh.data,
+      market_open: open,
+      market_status_label: getMarketStatusLabel(market),
+      stale: false,
+    };
+  }
+
+  const localInfo = lookupLocalSymbolInfo(norm);
+
+  // 1. 盤中優先嘗試 Yahoo Finance v8（透過 CORS Proxy）取得即時價格
+  if (open) {
+    try {
+      const result = await fetchYahooChart(norm, '5d', '1d');
+      const meta = result.meta ?? {};
+      const quoteArr = result.indicators?.quote?.[0];
+      const closes = (quoteArr?.close ?? []).filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v)
+      );
+      const volumes = (quoteArr?.volume ?? []).filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v)
+      );
+
+      const price =
+        toFinite(meta.regularMarketPrice) ?? (closes.length > 0 ? closes[closes.length - 1] : null);
+      let prevClose = toFinite(meta.previousClose) ?? toFinite(meta.chartPreviousClose);
+      if (prevClose === null && closes.length >= 2) {
+        prevClose = closes[closes.length - 2];
+      }
+
+      if (price !== null) {
+        const change =
+          prevClose !== null && prevClose > 0 ? Number((price - prevClose).toFixed(4)) : null;
+        const changePct =
+          change !== null && prevClose !== null && prevClose > 0
+            ? Number(((change / prevClose) * 100).toFixed(2))
+            : null;
+
+        const item: QuoteItem = {
+          symbol: norm,
+          name:
+            localInfo.name !== norm
+              ? localInfo.name
+              : String(meta.shortName || meta.longName || norm),
+          market,
+          price: Number(price.toFixed(4)),
+          previous_close: prevClose !== null ? Number(prevClose.toFixed(4)) : null,
+          change,
+          change_percent: changePct,
+          volume:
+            toFinite(meta.regularMarketVolume) ??
+            (volumes.length > 0 ? volumes[volumes.length - 1] : null),
+          currency: String(meta.currency || (market === 'TW' ? 'TWD' : 'USD')),
+          market_open: open,
+          market_status_label: getMarketStatusLabel(market),
+          source: 'yahoo-cors-proxy',
+          stale: false,
+          cached_at: null,
+          updated_at: new Date().toISOString(),
+        };
+        setLocalCache(cacheKey, item, ttl);
+        return item;
+      }
+    } catch {
+      // 盤中 Proxy 失敗則往下透過 FinMind 直連補齊
+    }
+  }
+
+  // 2. 休市期間或 Proxy 失敗時：直連 FinMind（台股 TaiwanStockPrice / 美股 USStockPrice）取得最新收盤與漲跌幅
+  try {
+    const recentBars =
+      market === 'TW'
+        ? await fetchFinMindTwDailyBars(norm, '14d')
+        : await fetchFinMindUsDailyBars(norm, '14d');
+
+    if (recentBars.length > 0) {
+      const latest = recentBars[recentBars.length - 1];
+      const prev = recentBars.length >= 2 ? recentBars[recentBars.length - 2] : null;
+      const change = prev ? Number((latest.close - prev.close).toFixed(4)) : null;
+      const changePct =
+        change !== null && prev && prev.close > 0
+          ? Number(((change / prev.close) * 100).toFixed(2))
+          : null;
+
+      const item: QuoteItem = {
+        symbol: norm,
+        name: localInfo.name,
+        market,
+        price: latest.close,
+        previous_close: prev ? prev.close : null,
+        change,
+        change_percent: changePct,
+        volume: latest.volume,
+        currency: market === 'TW' ? 'TWD' : 'USD',
+        market_open: open,
+        market_status_label: getMarketStatusLabel(market),
+        source: 'finmind',
+        stale: false,
+        cached_at: null,
+        updated_at: new Date().toISOString(),
+      };
+      setLocalCache(cacheKey, item, ttl);
+      return item;
+    }
+  } catch {
+    // FinMind 失敗，再試一次 Yahoo Finance
+  }
+
+  // 3. 最後再嘗試 Yahoo Finance v8（例如休市冷門股 FinMind 沒收錄時）
+  if (!open) {
+    try {
+      const result = await fetchYahooChart(norm, '5d', '1d');
+      const meta = result.meta ?? {};
+      const quoteArr = result.indicators?.quote?.[0];
+      const closes = (quoteArr?.close ?? []).filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v)
+      );
+      const price =
+        toFinite(meta.regularMarketPrice) ?? (closes.length > 0 ? closes[closes.length - 1] : null);
+      let prevClose = toFinite(meta.previousClose) ?? toFinite(meta.chartPreviousClose);
+      if (prevClose === null && closes.length >= 2) {
+        prevClose = closes[closes.length - 2];
+      }
+      if (price !== null) {
+        const change =
+          prevClose !== null && prevClose > 0 ? Number((price - prevClose).toFixed(4)) : null;
+        const changePct =
+          change !== null && prevClose !== null && prevClose > 0
+            ? Number(((change / prevClose) * 100).toFixed(2))
+            : null;
+        const item: QuoteItem = {
+          symbol: norm,
+          name:
+            localInfo.name !== norm
+              ? localInfo.name
+              : String(meta.shortName || meta.longName || norm),
+          market,
+          price: Number(price.toFixed(4)),
+          previous_close: prevClose !== null ? Number(prevClose.toFixed(4)) : null,
+          change,
+          change_percent: changePct,
+          volume: toFinite(meta.regularMarketVolume),
+          currency: String(meta.currency || (market === 'TW' ? 'TWD' : 'USD')),
+          market_open: open,
+          market_status_label: getMarketStatusLabel(market),
+          source: 'yahoo-cors-proxy',
+          stale: false,
+          cached_at: null,
+          updated_at: new Date().toISOString(),
+        };
+        setLocalCache(cacheKey, item, ttl);
+        return item;
+      }
+    } catch {
+      // 忽略
+    }
+  }
+
+  const stale = getLocalCache<QuoteItem>(cacheKey, true);
+  if (stale.data) {
+    return {
+      ...stale.data,
+      market_open: open,
+      market_status_label: getMarketStatusLabel(market),
+      stale: true,
+      cached_at: stale.cachedAt,
+    };
+  }
+
+  return {
+    symbol: norm,
+    name: localInfo.name,
+    market,
+    price: null,
+    previous_close: null,
+    change: null,
+    change_percent: null,
+    volume: null,
+    currency: market === 'TW' ? 'TWD' : 'USD',
+    market_open: open,
+    market_status_label: getMarketStatusLabel(market),
+    source: 'unavailable',
+    stale: true,
+    cached_at: null,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export async function getQuotesPure(symbols: string[]): Promise<QuotesResponse> {
+  const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
+  const quotes = await Promise.all(unique.map((sym) => fetchSingleQuote(sym)));
+  const twOpen = isMarketOpen('TW');
+  const usOpen = isMarketOpen('US');
+  return {
+    quotes,
+    tw_market_open: twOpen,
+    us_market_open: usOpen,
+    any_market_open: twOpen || usOpen,
+    server_time: new Date().toISOString(),
+  };
+}
+
+// ========================
+// 2. 歷史 K 線（FinMind 直連優先 + Yahoo CORS Proxy 雙援）
+// ========================
+
+async function fetchYahooBars(
+  symbol: string,
+  market: MarketType,
+  timeframe: TimeframeType,
+  period: string
+): Promise<OHLCVBar[]> {
+  const effectiveRange =
+    timeframe === '1wk' && period === '2y'
+      ? '5y'
+      : timeframe === '1mo' && (period === '2y' || period === '5y')
+        ? '10y'
+        : period;
+
+  const result = await fetchYahooChart(symbol, effectiveRange, timeframe);
+  const timestamps = result.timestamp ?? [];
+  const q = result.indicators?.quote?.[0];
+  if (!q || timestamps.length === 0) return [];
+
+  const bars: OHLCVBar[] = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    const o = toFinite(q.open?.[i]);
+    const h = toFinite(q.high?.[i]);
+    const l = toFinite(q.low?.[i]);
+    const c = toFinite(q.close?.[i]);
+    const v = toFinite(q.volume?.[i]) ?? 0;
+    if (o === null || h === null || l === null || c === null) continue;
+    bars.push({
+      time: formatDateFromUnix(timestamps[i], market),
+      open: o,
+      high: h,
+      low: l,
+      close: c,
+      volume: v,
+    });
+  }
+  return sanitizeAndSortBars(bars);
+}
+
+export async function getOHLCVPure(
+  symbol: string,
+  timeframe: TimeframeType = '1d',
+  period = '2y'
+): Promise<OHLCVResponse> {
+  const norm = symbol.trim().toUpperCase();
+  const market = detectMarket(norm);
+  const open = isMarketOpen(market);
+  const ttl = open ? TTL_OHLCV_OPEN : TTL_OHLCV_CLOSED;
+  const cacheKey = `ohlcv:${norm}:${timeframe}:${period}`;
+
+  const fresh = getLocalCache<OHLCVResponse>(cacheKey, false);
+  if (fresh.data && fresh.data.bars.length > 0) {
+    return { ...fresh.data, stale: false };
+  }
+
+  const localInfo = lookupLocalSymbolInfo(norm);
+  const effectivePeriod =
+    timeframe === '1wk' ? '5y' : timeframe === '1mo' ? '10y' : period;
+  let bars: OHLCVBar[] = [];
+  let source = 'finmind';
+
+  // 1. 優先透過 FinMind 直連（無 CORS 阻擋、快速穩定），支援台股與美股
+  try {
+    const daily =
+      market === 'TW'
+        ? await fetchFinMindTwDailyBars(norm, effectivePeriod)
+        : await fetchFinMindUsDailyBars(norm, effectivePeriod);
+    if (daily.length > 0) {
+      bars = resampleBars(daily, timeframe);
+      source = 'finmind';
+    }
+  } catch {
+    // 失敗則退回 Yahoo Finance CORS Proxy
+  }
+
+  // 2. 若 FinMind 未收錄該標的，改由 Yahoo Finance CORS Proxy 抓取
+  if (bars.length === 0) {
+    try {
+      bars = await fetchYahooBars(norm, market, timeframe, period);
+      source = 'yahoo-finance';
+    } catch (err) {
+      const stale = getLocalCache<OHLCVResponse>(cacheKey, true);
+      if (stale.data && stale.data.bars.length > 0) {
+        return { ...stale.data, stale: true, cached_at: stale.cachedAt };
+      }
+      throw err;
+    }
+  }
+
+  const payload: OHLCVResponse = {
+    symbol: norm,
+    name: localInfo.name,
+    market,
+    timeframe,
+    bars,
+    source,
+    stale: false,
+    cached_at: null,
+  };
+  if (bars.length > 0) {
+    setLocalCache(cacheKey, payload, ttl);
+  }
+  return payload;
+}
+
+// ========================
+// 3. 基本面數據（FinMind 直連 + Yahoo + 52 週 K 線計算）
+// ========================
+
+async function fetchFinMindRevenueYoY(symbol: string): Promise<number | null> {
+  try {
+    const stockId = stripTwSuffix(symbol);
+    const start = new Date(Date.now() - 520 * 86400 * 1000).toISOString().slice(0, 10);
+    const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockMonthRevenue&data_id=${encodeURIComponent(
+      stockId
+    )}&start_date=${encodeURIComponent(start)}`;
+    const { data } = await fetchJsonWithCorsFallback<FinMindResponse>(url, {
+      allowDirectFirst: true,
+      timeoutMs: 6000,
+    });
+    if (data.status !== 200 || !Array.isArray(data.data) || data.data.length === 0) {
+      return null;
+    }
+    const byYm = new Map<string, number>();
+    let maxYm = '';
+    for (const row of data.data) {
+      const yr = Number(row.revenue_year);
+      const mo = Number(row.revenue_month);
+      const rev = toFinite(row.revenue);
+      if (!Number.isFinite(yr) || !Number.isFinite(mo) || rev === null || rev <= 0) continue;
+      const key = `${yr}-${String(mo).padStart(2, '0')}`;
+      byYm.set(key, rev);
+      if (key > maxYm) maxYm = key;
+    }
+    if (!maxYm) return null;
+    const [yrStr, moStr] = maxYm.split('-');
+    const prevKey = `${Number(yrStr) - 1}-${moStr}`;
+    const latest = byYm.get(maxYm);
+    const prev = byYm.get(prevKey);
+    if (latest && prev && prev > 0) {
+      return Number(((latest - prev) / prev).toFixed(4));
+    }
+  } catch {
+    // 忽略失敗
+  }
+  return null;
+}
+
+async function fetchFinMindPER(symbol: string): Promise<{ pe: number | null; divYield: number | null }> {
+  try {
+    const stockId = stripTwSuffix(symbol);
+    const start = new Date(Date.now() - 20 * 86400 * 1000).toISOString().slice(0, 10);
+    const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPER&data_id=${encodeURIComponent(
+      stockId
+    )}&start_date=${encodeURIComponent(start)}`;
+    const { data } = await fetchJsonWithCorsFallback<FinMindResponse>(url, {
+      allowDirectFirst: true,
+      timeoutMs: 6000,
+    });
+    if (data.status === 200 && Array.isArray(data.data) && data.data.length > 0) {
+      const latest = data.data[data.data.length - 1];
+      const pe = toFinite(latest.PER);
+      const dy = toFinite(latest.dividend_yield);
+      return {
+        pe: pe !== null && pe > 0 ? pe : null,
+        divYield: dy !== null && dy >= 0 ? Number((dy / 100).toFixed(6)) : null,
+      };
+    }
+  } catch {
+    // 忽略失敗
+  }
+  return { pe: null, divYield: null };
+}
+
+/** 從 FinMind 抓台股近 4 季 EPS 加總 */
+async function fetchFinMindEps(symbol: string): Promise<number | null> {
+  try {
+    const stockId = stripTwSuffix(symbol);
+    const start = new Date(Date.now() - 480 * 86400 * 1000).toISOString().slice(0, 10);
+    const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockFinancialStatements&data_id=${encodeURIComponent(
+      stockId
+    )}&start_date=${encodeURIComponent(start)}`;
+    const { data } = await fetchJsonWithCorsFallback<FinMindResponse>(url, {
+      allowDirectFirst: true,
+      timeoutMs: 6000,
+    });
+    if (data.status !== 200 || !Array.isArray(data.data)) return null;
+    const epsByDate = new Map<string, number>();
+    for (const row of data.data) {
+      if (row.type === 'EPS') {
+        const dt = String(row.date || '').slice(0, 10);
+        const val = toFinite(row.value);
+        if (dt && val !== null) epsByDate.set(dt, val);
+      }
+    }
+    const sortedDates = Array.from(epsByDate.keys()).sort();
+    const recent4 = sortedDates.slice(-4);
+    if (recent4.length === 0) return null;
+    const sum = recent4.reduce((acc, dt) => acc + (epsByDate.get(dt) ?? 0), 0);
+    return Number(sum.toFixed(2));
+  } catch {
+    return null;
+  }
+}
+
+export async function getFundamentalsPure(symbol: string): Promise<FundamentalData> {
+  const norm = symbol.trim().toUpperCase();
+  const market = detectMarket(norm);
+  const cacheKey = `fundamentals:${norm}`;
+
+  const fresh = getLocalCache<FundamentalData>(cacheKey, false);
+  if (fresh.data) {
+    return { ...fresh.data, stale: false };
+  }
+
+  const localInfo = lookupLocalSymbolInfo(norm);
+
+  let peRatio: number | null = null;
+  let forwardPe: number | null = null;
+  let eps: number | null = null;
+  let marketCap: number | null = null;
+  let revenueGrowth: number | null = null;
+  let dividendYield: number | null = null;
+  let high52: number | null = null;
+  let low52: number | null = null;
+  let sector: string | null = null;
+  let industry: string | null = null;
+  const currency = market === 'TW' ? 'TWD' : 'USD';
+  const name = localInfo.name;
+  let source = market === 'TW' ? 'finmind' : 'finmind+kline';
+  let gotAnyRemote = false;
+
+  // 1. 台股直接從 FinMind 取得 PE、殖利率、營收 YoY 與近四季 EPS
+  if (market === 'TW') {
+    const [fmRev, fmPer, fmEps] = await Promise.all([
+      fetchFinMindRevenueYoY(norm),
+      fetchFinMindPER(norm),
+      fetchFinMindEps(norm),
+    ]);
+    if (fmRev !== null) {
+      revenueGrowth = fmRev;
+      gotAnyRemote = true;
+    }
+    if (fmPer.pe !== null) {
+      peRatio = fmPer.pe;
+      gotAnyRemote = true;
+    }
+    if (fmPer.divYield !== null) {
+      dividendYield = fmPer.divYield;
+      gotAnyRemote = true;
+    }
+    if (fmEps !== null) {
+      eps = fmEps;
+      gotAnyRemote = true;
+    }
+  }
+
+  // 2. 由近 1 年 K 線補算精準 52 週最高／最低價（免依賴易被擋的 Yahoo quoteSummary）
+  try {
+    const oneYearRes = await getOHLCVPure(norm, '1d', '1y');
+    const cutoff = new Date(Date.now() - 365 * 86400 * 1000).toISOString().slice(0, 10);
+    const yearBars = oneYearRes.bars.filter((b) => b.time >= cutoff);
+    if (yearBars.length > 0) {
+      gotAnyRemote = true;
+      high52 = Math.max(...yearBars.map((b) => b.high));
+      low52 = Math.min(...yearBars.map((b) => b.low));
+    }
+  } catch {
+    // 忽略
+  }
+
+  // 3. 嘗試透過 Yahoo quoteSummary 補齊市值、Forward PE、產業別（特別是美股）
+  try {
+    const qsUrl = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
+      norm
+    )}?modules=summaryDetail,defaultKeyStatistics,financialData,price,assetProfile`;
+    const { data } = await fetchJsonWithCorsFallback<{
+      quoteSummary?: { result?: Array<Record<string, Record<string, unknown>>> };
+    }>(qsUrl, { timeoutMs: 3500 });
+    const res = data.quoteSummary?.result?.[0];
+    if (res) {
+      gotAnyRemote = true;
+      source = market === 'TW' ? 'yahoo+finmind' : 'yahoo-finance';
+      const sd = res.summaryDetail ?? {};
+      const ks = res.defaultKeyStatistics ?? {};
+      const fd = res.financialData ?? {};
+      const pr = res.price ?? {};
+      const ap = res.assetProfile ?? {};
+
+      peRatio = peRatio ?? toFinite(sd.trailingPE);
+      forwardPe = toFinite(sd.forwardPE) ?? toFinite(ks.forwardPE);
+      eps = eps ?? toFinite(ks.trailingEps);
+      marketCap = toFinite(pr.marketCap) ?? toFinite(sd.marketCap);
+      revenueGrowth = revenueGrowth ?? toFinite(fd.revenueGrowth);
+      dividendYield =
+        dividendYield ?? toFinite(sd.trailingAnnualDividendYield) ?? toFinite(sd.dividendYield);
+      high52 = high52 ?? toFinite(sd.fiftyTwoWeekHigh);
+      low52 = low52 ?? toFinite(sd.fiftyTwoWeekLow);
+      sector = typeof ap.sector === 'string' ? ap.sector : null;
+      industry = typeof ap.industry === 'string' ? ap.industry : null;
+    }
+  } catch {
+    // 若 Yahoo quoteSummary 回 401，已有 FinMind 與 52 週 K 線數據保底，不卡住載入
+  }
+
+  if (!gotAnyRemote) {
+    const stale = getLocalCache<FundamentalData>(cacheKey, true);
+    if (stale.data) {
+      return { ...stale.data, stale: true, cached_at: stale.cachedAt };
+    }
+  }
+
+  const payload: FundamentalData = {
+    symbol: norm,
+    name,
+    market,
+    currency,
+    pe_ratio: peRatio !== null ? Number(peRatio.toFixed(2)) : null,
+    forward_pe: forwardPe !== null ? Number(forwardPe.toFixed(2)) : null,
+    eps: eps !== null ? Number(eps.toFixed(2)) : null,
+    market_cap: marketCap,
+    revenue_growth: revenueGrowth,
+    dividend_yield: dividendYield,
+    fifty_two_week_high: high52 !== null ? Number(high52.toFixed(2)) : null,
+    fifty_two_week_low: low52 !== null ? Number(low52.toFixed(2)) : null,
+    sector,
+    industry,
+    source,
+    stale: false,
+    cached_at: null,
+  };
+
+  if (gotAnyRemote) {
+    setLocalCache(cacheKey, payload, TTL_FUNDAMENTALS);
+  }
+  return payload;
+}
+
+// ========================
+// 4. 財經新聞摘要（Google News RSS + Yahoo Finance RSS）
+// ========================
+
+function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseRssXml(xmlText: string, sourceTag: string): NewsItem[] {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlText, 'text/xml');
+  const itemNodes = Array.from(doc.querySelectorAll('item'));
+  const items: NewsItem[] = [];
+
+  for (const node of itemNodes.slice(0, 10)) {
+    const rawTitle = node.querySelector('title')?.textContent?.trim() ?? '';
+    const link = node.querySelector('link')?.textContent?.trim() ?? '';
+    const pubDateRaw = node.querySelector('pubDate')?.textContent?.trim() ?? '';
+    const sourceNode = node.querySelector('source')?.textContent?.trim() ?? '';
+    const descRaw = node.querySelector('description')?.textContent?.trim() ?? '';
+
+    if (!rawTitle || !link) continue;
+
+    let title = rawTitle;
+    let publisher = sourceNode;
+    if (!publisher && rawTitle.includes(' - ')) {
+      const idx = rawTitle.lastIndexOf(' - ');
+      title = rawTitle.slice(0, idx).trim();
+      publisher = rawTitle.slice(idx + 3).trim();
+    }
+
+    const parsedDate = pubDateRaw ? new Date(pubDateRaw) : new Date();
+    const publishedAt = Number.isNaN(parsedDate.getTime())
+      ? new Date().toISOString()
+      : parsedDate.toISOString();
+
+    items.push({
+      title,
+      publisher: publisher || (sourceTag === 'yahoo_rss' ? 'Yahoo Finance' : '財經新聞'),
+      link,
+      published_at: publishedAt,
+      summary: stripHtmlTags(descRaw).slice(0, 140),
+      source: sourceTag,
+    });
+  }
+  return items;
+}
+
+export async function getNewsPure(symbol: string): Promise<NewsResponse> {
+  const norm = symbol.trim().toUpperCase();
+  const market = detectMarket(norm);
+  const cacheKey = `news:${norm}`;
+
+  const fresh = getLocalCache<NewsResponse>(cacheKey, false);
+  if (fresh.data && fresh.data.items.length > 0) {
+    return { ...fresh.data, stale: false };
+  }
+
+  const localInfo = lookupLocalSymbolInfo(norm);
+  const keyword =
+    market === 'TW'
+      ? `${localInfo.name !== norm ? localInfo.name : ''} ${stripTwSuffix(norm)} 股票`.trim()
+      : `${norm} stock`;
+
+  const rssUrl =
+    market === 'TW'
+      ? `https://news.google.com/rss/search?q=${encodeURIComponent(keyword)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`
+      : `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encodeURIComponent(norm)}&region=US&lang=en-US`;
+
+  try {
+    const { text } = await fetchTextWithCorsFallback(rssUrl, { timeoutMs: 4500 });
+    let items = parseRssXml(text, market === 'TW' ? 'google_rss' : 'yahoo_rss');
+
+    if (items.length === 0 && market === 'US') {
+      const fallbackUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(
+        `${norm} stock`
+      )}&hl=en-US&gl=US&ceid=US:en`;
+      const fallback = await fetchTextWithCorsFallback(fallbackUrl, { timeoutMs: 4500 });
+      items = parseRssXml(fallback.text, 'google_rss');
+    }
+
+    const payload: NewsResponse = {
+      symbol: norm,
+      items: items.slice(0, 10),
+      stale: false,
+      cached_at: null,
+    };
+    if (payload.items.length > 0) {
+      setLocalCache(cacheKey, payload, TTL_NEWS);
+    }
+    return payload;
+  } catch {
+    const stale = getLocalCache<NewsResponse>(cacheKey, true);
+    if (stale.data) {
+      return { ...stale.data, stale: true, cached_at: stale.cachedAt };
+    }
+    return {
+      symbol: norm,
+      items: [],
+      stale: true,
+      cached_at: null,
+    };
+  }
+}

@@ -1,0 +1,24 @@
+# 機密憑證（絕對不可上傳）
+.secrets/
+credentials.json
+token.json
+.env
+
+# 本機快取與執行期資料
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / 前端建置
+frontend/node_modules/
+frontend/dist/
+.DS_Store
+*.log
