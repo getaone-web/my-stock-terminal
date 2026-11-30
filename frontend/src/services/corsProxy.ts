@@ -23,10 +23,6 @@ const PROXY_NODES: ProxyNode[] = [
     buildUrl: (url) => `https://api.cors.lol/?url=${encodeURIComponent(url)}`,
   },
   {
-    name: 'corsproxy.io',
-    buildUrl: (url) => `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
-  },
-  {
     name: 'allorigins-json',
     buildUrl: (url) => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
     parseWrapper: (text: string) => {
@@ -87,7 +83,7 @@ export async function fetchTextWithCorsFallback(
   targetUrl: string,
   options?: { allowDirectFirst?: boolean; timeoutMs?: number }
 ): Promise<{ text: string; via: string }> {
-  const timeoutMs = options?.timeoutMs ?? 4500;
+  const timeoutMs = options?.timeoutMs ?? 3000;
   const errors: string[] = [];
 
   if (options?.allowDirectFirst) {

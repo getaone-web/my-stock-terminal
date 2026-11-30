@@ -173,20 +173,21 @@ export function WatchlistSidebar({
   }, [items, selectedSymbol]);
 
   const pollingIntervalSec =
-    watchlistState?.preferences.polling_interval_sec ?? 45;
+    watchlistState?.preferences.polling_interval_sec ?? 10;
+  const effectivePollingSec = Math.max(5, Math.min(pollingIntervalSec, 10));
 
-  // 盤中智慧自動輪詢：依後端 any_market_open 動態決定是否輪詢
+  // 盤中智慧自動輪詢：依市場開盤狀態每 10 秒自動同步即時報價
   const quotesQuery = useQuery({
     queryKey: ['quotes', symbolsToPoll.join(',')],
     queryFn: () => apiClient.getQuotes(symbolsToPoll),
     enabled: !isWatchlistLoading && symbolsToPoll.length > 0,
-    staleTime: 20_000,
+    staleTime: 6_000,
     refetchInterval: (query) => {
       const data = query.state.data;
       if (!data?.any_market_open) {
         return false;
       }
-      return Math.max(15, pollingIntervalSec) * 1000;
+      return effectivePollingSec * 1000;
     },
     refetchIntervalInBackground: false,
     retry: 1,
@@ -856,7 +857,7 @@ export function WatchlistSidebar({
             />
             <span>
               {anyMarketOpen
-                ? `每 ${pollingIntervalSec} 秒自動更新`
+                ? `每 ${effectivePollingSec} 秒即時同步`
                 : '目前休市，已暫停輪詢省額度'}
             </span>
           </span>

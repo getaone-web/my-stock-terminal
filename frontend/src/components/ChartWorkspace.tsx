@@ -240,25 +240,29 @@ export function ChartWorkspace({
       }));
   }, [enabledIndicators]);
 
-  // 1. 取得歷史 + 盤中即時 OHLCV K 線資料（盤中每 30 秒自動輪詢）
+  // 1. 取得歷史 + 盤中即時 OHLCV K 線資料（盤中每 10 秒自動輪詢）
   const ohlcvQuery = useQuery({
     queryKey: ['ohlcv', symbol, timeframe, period],
     queryFn: () => apiClient.getOHLCV(symbol, timeframe, period),
     enabled: Boolean(symbol),
-    staleTime: marketOpen ? 20_000 : 60_000,
-    refetchInterval: marketOpen ? 30_000 : false,
+    staleTime: marketOpen ? 8_000 : 60_000,
+    refetchInterval: marketOpen ? 10_000 : false,
     refetchIntervalInBackground: false,
     retry: 1,
   });
 
-  // 將左欄盤中即時報價同步微調至最後一根 K 棒，確保股價跳動與 K 線高低收一致
+  // 將左欄盤中即時報價（含開/高/低/收/量）同步微調至最後一根 K 棒，確保股價跳動與 K 線一致
   const bars: OHLCVBar[] = useMemo(() => {
     const rawBars = ohlcvQuery.data?.bars ?? [];
+    const isLiveSource =
+      quote?.source === 'cnbc-live' ||
+      quote?.source === 'tv-tw-live' ||
+      quote?.source === 'yahoo-cors-proxy';
     if (
       rawBars.length === 0 ||
       !quote ||
       !quote.market_open ||
-      quote.source !== 'yahoo-cors-proxy' ||
+      !isLiveSource ||
       quote.price === null ||
       !Number.isFinite(quote.price) ||
       quote.price <= 0
@@ -266,17 +270,21 @@ export function ChartWorkspace({
       return rawBars;
     }
 
-    const todayStr = getMarketTodayDateStr(market);
+    const todayStr = quote.trade_date || getMarketTodayDateStr(market);
     const livePrice = quote.price;
+    const liveOpen = quote.open !== null && quote.open !== undefined && quote.open > 0 ? quote.open : null;
+    const liveHigh = quote.high !== null && quote.high !== undefined && quote.high > 0 ? quote.high : null;
+    const liveLow = quote.low !== null && quote.low !== undefined && quote.low > 0 ? quote.low : null;
     const last = rawBars[rawBars.length - 1];
 
     if (timeframe === '1d') {
       if (last.time === todayStr) {
         const updatedLast: OHLCVBar = {
           ...last,
+          open: Number((liveOpen ?? last.open).toFixed(4)),
           close: Number(livePrice.toFixed(4)),
-          high: Number(Math.max(last.high, livePrice).toFixed(4)),
-          low: Number(Math.min(last.low, livePrice).toFixed(4)),
+          high: Number(Math.max(last.high, liveHigh ?? livePrice, livePrice).toFixed(4)),
+          low: Number(Math.min(last.low, liveLow ?? livePrice, livePrice).toFixed(4)),
           volume:
             quote.volume !== null && Number.isFinite(quote.volume)
               ? Math.max(last.volume, Math.round(quote.volume))
@@ -285,11 +293,12 @@ export function ChartWorkspace({
         return [...rawBars.slice(0, -1), updatedLast];
       }
       if (last.time < todayStr) {
+        const openVal = liveOpen ?? livePrice;
         const syntheticToday: OHLCVBar = {
           time: todayStr,
-          open: Number(livePrice.toFixed(4)),
-          high: Number(livePrice.toFixed(4)),
-          low: Number(livePrice.toFixed(4)),
+          open: Number(openVal.toFixed(4)),
+          high: Number(Math.max(liveHigh ?? livePrice, openVal, livePrice).toFixed(4)),
+          low: Number(Math.min(liveLow ?? livePrice, openVal, livePrice).toFixed(4)),
           close: Number(livePrice.toFixed(4)),
           volume:
             quote.volume !== null && Number.isFinite(quote.volume)
@@ -306,8 +315,8 @@ export function ChartWorkspace({
       const updatedLast: OHLCVBar = {
         ...last,
         close: Number(livePrice.toFixed(4)),
-        high: Number(Math.max(last.high, livePrice).toFixed(4)),
-        low: Number(Math.min(last.low, livePrice).toFixed(4)),
+        high: Number(Math.max(last.high, liveHigh ?? livePrice, livePrice).toFixed(4)),
+        low: Number(Math.min(last.low, liveLow ?? livePrice, livePrice).toFixed(4)),
       };
       return [...rawBars.slice(0, -1), updatedLast];
     }
@@ -1736,7 +1745,7 @@ export function ChartWorkspace({
           <div
             title={
               marketOpen
-                ? '盤中每 30 秒自動更新今日即時 K 線與技術指標'
+                ? '盤中每 10 秒自動更新今日即時 K 線與技術指標'
                 : '目前為休市時段，顯示最新完整日線資料'
             }
             className="hidden items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2.5 py-1 text-[11px] font-medium text-slate-600 sm:inline-flex dark:border-slate-700/80 dark:bg-slate-900/80 dark:text-slate-300"
@@ -1748,7 +1757,7 @@ export function ChartWorkspace({
                   : 'bg-slate-400 dark:bg-slate-500'
               }`}
             />
-            <span>{marketOpen ? '盤中每 30 秒同步' : '已收盤'}</span>
+            <span>{marketOpen ? '盤中每 10 秒同步' : '已收盤'}</span>
             {(ohlcvQuery.data?.updated_at || ohlcvQuery.dataUpdatedAt > 0) && (
               <span className="font-num text-slate-400 dark:text-slate-500">
                 {new Date(

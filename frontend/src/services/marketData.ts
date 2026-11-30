@@ -21,10 +21,10 @@ import {
 } from './marketHours';
 import { lookupLocalSymbolInfo } from './symbolSearch';
 
-const TTL_QUOTE_OPEN_TW = 25;
-const TTL_QUOTE_OPEN_US = 45;
+const TTL_QUOTE_OPEN_TW = 8;
+const TTL_QUOTE_OPEN_US = 8;
 const TTL_QUOTE_CLOSED = 900;
-const TTL_LIVE_BAR_OPEN = 25;
+const TTL_LIVE_BAR_OPEN = 8;
 const TTL_LIVE_BAR_POST_CLOSE = 300;
 const TTL_HIST_DAILY_OPEN = 1800;
 const TTL_HIST_DAILY_CLOSED = 43200;
@@ -259,8 +259,346 @@ async function fetchFinMindUsDailyBars(symbol: string, period: string): Promise<
 }
 
 // ========================
-// 1. 報價輪詢（FinMind 直連 + Yahoo Proxy 互補 + localStorage 快取）
+// 1. 報價輪詢（CNBC / TradingView 直連批次 + FinMind + Yahoo 互補 + 快取）
 // ========================
+
+export function parseFormattedNumber(val: unknown): number | null {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : null;
+  }
+  if (typeof val !== 'string') return null;
+  const cleaned = val.replace(/[,%+\s]/g, '').trim();
+  if (!cleaned || cleaned === '—' || cleaned === '-' || cleaned.toUpperCase() === 'N/A') {
+    return null;
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function toCnbcSymbol(symbol: string, market: MarketType): string | null {
+  const norm = symbol.trim().toUpperCase();
+  if (market === 'TW') {
+    if (norm.endsWith('.TWO')) return null;
+    const stockId = stripTwSuffix(norm);
+    return stockId ? `${stockId}-TW` : null;
+  }
+  // Yahoo 美股類別股常用連字號（如 BRK-B），CNBC 使用點號（BRK.B）
+  if (/^[A-Z0-9]+-[A-Z]$/.test(norm)) {
+    return norm.replace('-', '.');
+  }
+  return norm;
+}
+
+/**
+ * 修正 Yahoo v8 `chart?range=5d&interval=1d` 昨收基準：
+ * Yahoo 盤中常回傳 previousClose=null、chartPreviousClose=5天前收盤價，
+ * 因此優先使用 previousClose，否則從日線陣列取真正的「前一個交易日收盤價」。
+ */
+export function extractYahooPrevClose(
+  meta:
+    | {
+        previousClose?: number;
+        chartPreviousClose?: number;
+        regularMarketTime?: number;
+      }
+    | undefined,
+  dailyBars: OHLCVBar[],
+  market: MarketType
+): number | null {
+  const explicitPrev = toFinite(meta?.previousClose);
+  if (explicitPrev !== null && explicitPrev > 0) {
+    return explicitPrev;
+  }
+
+  if (dailyBars.length >= 2) {
+    const metaTime = toFinite(meta?.regularMarketTime);
+    const metaDate =
+      metaTime !== null && metaTime > 0 ? formatDateFromUnix(metaTime, market) : null;
+    const lastBar = dailyBars[dailyBars.length - 1];
+    if (metaDate && lastBar.time < metaDate) {
+      return lastBar.close;
+    }
+    return dailyBars[dailyBars.length - 2].close;
+  }
+
+  const chartPrev = toFinite(meta?.chartPreviousClose);
+  return chartPrev !== null && chartPrev > 0 ? chartPrev : null;
+}
+
+export function parseCnbcQuoteRow(
+  row: Record<string, unknown>,
+  origSymbol: string,
+  market: MarketType,
+  open: boolean
+): { quote: QuoteItem; liveBar: OHLCVBar | null } | null {
+  if (String(row.code ?? '') !== '0') return null;
+
+  const last = parseFormattedNumber(row.last);
+  if (last === null || last <= 0) return null;
+
+  const prevClose = parseFormattedNumber(row.previous_day_closing);
+  const openPx = parseFormattedNumber(row.open);
+  const highPx = parseFormattedNumber(row.high);
+  const lowPx = parseFormattedNumber(row.low);
+  const volume = parseFormattedNumber(row.volume);
+
+  let change: number | null = null;
+  let changePct: number | null = null;
+  if (prevClose !== null && prevClose > 0) {
+    change = Number((last - prevClose).toFixed(4));
+    changePct = Number(((change / prevClose) * 100).toFixed(2));
+  } else {
+    change = parseFormattedNumber(row.change);
+    changePct = parseFormattedNumber(row.change_pct);
+  }
+
+  const rawLastTime = typeof row.last_time === 'string' ? row.last_time.slice(0, 10) : '';
+  const tradeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawLastTime)
+    ? rawLastTime
+    : getMarketTodayDateStr(market);
+
+  const localInfo = lookupLocalSymbolInfo(origSymbol);
+  const name =
+    localInfo.name !== origSymbol
+      ? localInfo.name
+      : String(row.name || row.shortName || origSymbol);
+  const currency = String(row.currencyCode || (market === 'TW' ? 'TWD' : 'USD'));
+
+  const quote: QuoteItem = {
+    symbol: origSymbol,
+    name,
+    market,
+    price: Number(last.toFixed(4)),
+    previous_close: prevClose !== null && prevClose > 0 ? Number(prevClose.toFixed(4)) : null,
+    change,
+    change_percent: changePct,
+    volume: volume !== null ? Math.max(0, Math.round(volume)) : null,
+    open: openPx !== null && openPx > 0 ? Number(openPx.toFixed(4)) : null,
+    high: highPx !== null && highPx > 0 ? Number(highPx.toFixed(4)) : null,
+    low: lowPx !== null && lowPx > 0 ? Number(lowPx.toFixed(4)) : null,
+    trade_date: tradeDate,
+    currency,
+    market_open: open,
+    market_status_label: getMarketStatusLabel(market),
+    source: 'cnbc-live',
+    stale: false,
+    cached_at: null,
+    updated_at: new Date().toISOString(),
+  };
+
+  const validOpen = openPx !== null && openPx > 0 ? openPx : last;
+  const validHigh = highPx !== null && highPx > 0 ? Math.max(highPx, validOpen, last) : Math.max(validOpen, last);
+  const validLow = lowPx !== null && lowPx > 0 ? Math.min(lowPx, validOpen, last) : Math.min(validOpen, last);
+
+  const liveBar: OHLCVBar = {
+    time: tradeDate,
+    open: Number(validOpen.toFixed(4)),
+    high: Number(validHigh.toFixed(4)),
+    low: Number(validLow.toFixed(4)),
+    close: Number(last.toFixed(4)),
+    volume: volume !== null ? Math.max(0, Math.round(volume)) : 0,
+  };
+
+  return { quote, liveBar };
+}
+
+async function fetchCnbcBatchQuotes(
+  symbols: string[]
+): Promise<Map<string, { quote: QuoteItem; liveBar: OHLCVBar | null }>> {
+  const resultMap = new Map<string, { quote: QuoteItem; liveBar: OHLCVBar | null }>();
+  const cnbcToOrig = new Map<string, { orig: string; market: MarketType }>();
+  const cnbcList: string[] = [];
+
+  for (const rawSym of symbols) {
+    const orig = rawSym.trim().toUpperCase();
+    const market = detectMarket(orig);
+    const cnbcSym = toCnbcSymbol(orig, market);
+    if (!cnbcSym || cnbcToOrig.has(cnbcSym)) continue;
+    cnbcToOrig.set(cnbcSym, { orig, market });
+    cnbcList.push(cnbcSym);
+  }
+
+  if (cnbcList.length === 0) return resultMap;
+
+  const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+    cnbcList.join('|')
+  )}&requestMethod=itv&noform=1&partnerId=2&fund=0&exthrs=0&output=json`;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(new Error('CNBC 報價逾時')), 4500);
+  try {
+    // 不加任何自訂標頭，確保瀏覽器以標準簡單 GET 請求直連，無需 CORS preflight
+    const resp = await fetch(url, { method: 'GET', signal: controller.signal });
+    if (!resp.ok) return resultMap;
+
+    const json = (await resp.json()) as {
+      FormattedQuoteResult?: { FormattedQuote?: Record<string, unknown> | Array<Record<string, unknown>> };
+    };
+    const rawQuotes = json.FormattedQuoteResult?.FormattedQuote;
+    const rows = Array.isArray(rawQuotes) ? rawQuotes : rawQuotes ? [rawQuotes] : [];
+
+    for (const row of rows) {
+      const cnbcSym = String(row.symbol || '').trim().toUpperCase();
+      const target = cnbcToOrig.get(cnbcSym);
+      if (!target) continue;
+
+      const open = isMarketOpen(target.market);
+      const parsed = parseCnbcQuoteRow(row, target.orig, target.market, open);
+      if (!parsed) continue;
+
+      const quoteTtl = open
+        ? target.market === 'TW'
+          ? TTL_QUOTE_OPEN_TW
+          : TTL_QUOTE_OPEN_US
+        : TTL_QUOTE_CLOSED;
+      setLocalCache(`quote:${target.orig}`, parsed.quote, quoteTtl);
+      if (parsed.liveBar) {
+        setLocalCache(
+          `live_bar_direct:${target.orig}`,
+          parsed.liveBar,
+          open ? TTL_LIVE_BAR_OPEN : TTL_LIVE_BAR_POST_CLOSE
+        );
+      }
+      resultMap.set(target.orig, parsed);
+    }
+  } catch {
+    // 直連失敗時交由呼叫端退回既有備援來源
+  } finally {
+    window.clearTimeout(timer);
+  }
+
+  return resultMap;
+}
+
+async function fetchTradingViewTwBatchQuotes(
+  symbols: string[]
+): Promise<Map<string, { quote: QuoteItem; liveBar: OHLCVBar | null }>> {
+  const resultMap = new Map<string, { quote: QuoteItem; liveBar: OHLCVBar | null }>();
+  const tvToOrig = new Map<string, string>();
+  const tickers: string[] = [];
+
+  for (const rawSym of symbols) {
+    const orig = rawSym.trim().toUpperCase();
+    if (detectMarket(orig) !== 'TW') continue;
+    const stockId = stripTwSuffix(orig);
+    if (!stockId) continue;
+    const tvTicker = orig.endsWith('.TWO') ? `TPEX:${stockId}` : `TWSE:${stockId}`;
+    if (!tvToOrig.has(tvTicker)) {
+      tvToOrig.set(tvTicker, orig);
+      tickers.push(tvTicker);
+    }
+  }
+
+  if (tickers.length === 0) return resultMap;
+
+  const open = isMarketOpen('TW');
+  const postOpenSameDay = isMarketPostOpenSameDay('TW');
+  const todayStr = getMarketTodayDateStr('TW');
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(new Error('TradingView 台股報價逾時')), 4500);
+  try {
+    // 使用 text/plain;charset=UTF-8 作為 CORS Simple Request，避開 OPTIONS 預檢限制
+    const resp = await fetch('https://scanner.tradingview.com/taiwan/scan', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'text/plain;charset=UTF-8',
+      },
+      body: JSON.stringify({
+        symbols: { tickers },
+        columns: ['name', 'close', 'open', 'high', 'low', 'volume', 'change', 'change_abs'],
+      }),
+    });
+    if (!resp.ok) return resultMap;
+
+    const json = (await resp.json()) as {
+      data?: Array<{ s?: string; d?: Array<unknown> }>;
+    };
+
+    for (const entry of json.data ?? []) {
+      const ticker = String(entry.s || '').toUpperCase();
+      const orig = tvToOrig.get(ticker);
+      const cols = entry.d;
+      if (!orig || !Array.isArray(cols) || cols.length < 8) continue;
+
+      const close = toFinite(cols[1]);
+      if (close === null || close <= 0) continue;
+
+      const openPx = toFinite(cols[2]);
+      const highPx = toFinite(cols[3]);
+      const lowPx = toFinite(cols[4]);
+      const volume = toFinite(cols[5]);
+      const changePctRaw = toFinite(cols[6]);
+      const changeAbsRaw = toFinite(cols[7]);
+
+      const prevClose =
+        changeAbsRaw !== null && close - changeAbsRaw > 0
+          ? Number((close - changeAbsRaw).toFixed(4))
+          : null;
+      const change =
+        changeAbsRaw !== null ? Number(changeAbsRaw.toFixed(4)) : null;
+      const changePct =
+        changePctRaw !== null
+          ? Number(changePctRaw.toFixed(2))
+          : change !== null && prevClose !== null && prevClose > 0
+            ? Number(((change / prevClose) * 100).toFixed(2))
+            : null;
+
+      const localInfo = lookupLocalSymbolInfo(orig);
+      const quote: QuoteItem = {
+        symbol: orig,
+        name: localInfo.name,
+        market: 'TW',
+        price: Number(close.toFixed(4)),
+        previous_close: prevClose,
+        change,
+        change_percent: changePct,
+        volume: volume !== null ? Math.max(0, Math.round(volume)) : null,
+        open: openPx !== null && openPx > 0 ? Number(openPx.toFixed(4)) : null,
+        high: highPx !== null && highPx > 0 ? Number(highPx.toFixed(4)) : null,
+        low: lowPx !== null && lowPx > 0 ? Number(lowPx.toFixed(4)) : null,
+        trade_date: open || postOpenSameDay ? todayStr : null,
+        currency: 'TWD',
+        market_open: open,
+        market_status_label: getMarketStatusLabel('TW'),
+        source: 'tv-tw-live',
+        stale: false,
+        cached_at: null,
+        updated_at: new Date().toISOString(),
+      };
+
+      let liveBar: OHLCVBar | null = null;
+      if (open || postOpenSameDay) {
+        const validOpen = openPx !== null && openPx > 0 ? openPx : close;
+        const validHigh = highPx !== null && highPx > 0 ? Math.max(highPx, validOpen, close) : Math.max(validOpen, close);
+        const validLow = lowPx !== null && lowPx > 0 ? Math.min(lowPx, validOpen, close) : Math.min(validOpen, close);
+        liveBar = {
+          time: todayStr,
+          open: Number(validOpen.toFixed(4)),
+          high: Number(validHigh.toFixed(4)),
+          low: Number(validLow.toFixed(4)),
+          close: Number(close.toFixed(4)),
+          volume: volume !== null ? Math.max(0, Math.round(volume)) : 0,
+        };
+        setLocalCache(
+          `live_bar_direct:${orig}`,
+          liveBar,
+          open ? TTL_LIVE_BAR_OPEN : TTL_LIVE_BAR_POST_CLOSE
+        );
+      }
+
+      setLocalCache(`quote:${orig}`, quote, open ? TTL_QUOTE_OPEN_TW : TTL_QUOTE_CLOSED);
+      resultMap.set(orig, { quote, liveBar });
+    }
+  } catch {
+    // 失敗時由呼叫端退回 FinMind / Yahoo Proxy
+  } finally {
+    window.clearTimeout(timer);
+  }
+
+  return resultMap;
+}
 
 async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
   const norm = symbol.trim().toUpperCase();
@@ -300,18 +638,16 @@ async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
 
       const price =
         toFinite(meta.regularMarketPrice) ?? (closes.length > 0 ? closes[closes.length - 1] : null);
-      let prevClose = toFinite(meta.previousClose) ?? toFinite(meta.chartPreviousClose);
-      if (prevClose === null && closes.length >= 2) {
-        prevClose = closes[closes.length - 2];
-      }
+      const recentDaily = parseYahooDailyBarsFromResult(result, market);
+      const prevClose = extractYahooPrevClose(meta, recentDaily, market);
 
       if (price !== null) {
         // 順便將本次 Yahoo 5 日 K 線寫入共用快取，減少中欄圖表額外向 CORS Proxy 發送請求
-        const recentDaily = parseYahooDailyBarsFromResult(result, market);
         if (recentDaily.length > 0) {
           setLocalCache(`yahoo_live_5d:${norm}`, recentDaily, TTL_LIVE_BAR_OPEN);
         }
 
+        const latestBar = recentDaily.length > 0 ? recentDaily[recentDaily.length - 1] : null;
         const change =
           prevClose !== null && prevClose > 0 ? Number((price - prevClose).toFixed(4)) : null;
         const changePct =
@@ -333,6 +669,10 @@ async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
           volume:
             toFinite(meta.regularMarketVolume) ??
             (volumes.length > 0 ? volumes[volumes.length - 1] : null),
+          open: latestBar?.open ?? null,
+          high: latestBar?.high ?? null,
+          low: latestBar?.low ?? null,
+          trade_date: latestBar?.time ?? getMarketTodayDateStr(market),
           currency: String(meta.currency || (market === 'TW' ? 'TWD' : 'USD')),
           market_open: open,
           market_status_label: getMarketStatusLabel(market),
@@ -400,13 +740,10 @@ async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
       );
       const price =
         toFinite(meta.regularMarketPrice) ?? (closes.length > 0 ? closes[closes.length - 1] : null);
-      let prevClose = toFinite(meta.previousClose) ?? toFinite(meta.chartPreviousClose);
-      if (prevClose === null && closes.length >= 2) {
-        prevClose = closes[closes.length - 2];
-      }
+      const recentDaily = parseYahooDailyBarsFromResult(result, market);
+      const prevClose = extractYahooPrevClose(meta, recentDaily, market);
       if (price !== null) {
         // 順便將本次 Yahoo 5 日 K 線寫入共用快取，減少中欄圖表額外向 CORS Proxy 發送請求
-        const recentDaily = parseYahooDailyBarsFromResult(result, market);
         if (recentDaily.length > 0) {
           setLocalCache(`yahoo_live_5d:${norm}`, recentDaily, TTL_LIVE_BAR_OPEN);
         }
@@ -477,9 +814,60 @@ async function fetchSingleQuote(symbol: string): Promise<QuoteItem> {
 
 export async function getQuotesPure(symbols: string[]): Promise<QuotesResponse> {
   const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
-  const quotes = await Promise.all(unique.map((sym) => fetchSingleQuote(sym)));
+  const resolved = new Map<string, QuoteItem>();
+  const missingUs: string[] = [];
+  const missingTw: string[] = [];
+
+  for (const sym of unique) {
+    const market = detectMarket(sym);
+    const open = isMarketOpen(market);
+    const fresh = getLocalCache<QuoteItem>(`quote:${sym}`, false);
+    if (fresh.data && fresh.data.price !== null) {
+      resolved.set(sym, {
+        ...fresh.data,
+        market_open: open,
+        market_status_label: getMarketStatusLabel(market),
+        stale: false,
+      });
+    } else if (market === 'US') {
+      missingUs.push(sym);
+    } else {
+      missingTw.push(sym);
+    }
+  }
+
   const twOpen = isMarketOpen('TW');
   const usOpen = isMarketOpen('US');
+  const twShouldUseDirect = twOpen || isMarketPostOpenSameDay('TW');
+
+  // 平行批次直連：美股走 CNBC Batch Quote，台股走 TradingView 台股掃描（免 Proxy、毫秒級）
+  const [cnbcMap, tvTwMap] = await Promise.all([
+    missingUs.length > 0 ? fetchCnbcBatchQuotes(missingUs) : Promise.resolve(new Map()),
+    missingTw.length > 0 && twShouldUseDirect
+      ? fetchTradingViewTwBatchQuotes(missingTw)
+      : Promise.resolve(new Map()),
+  ]);
+
+  for (const [sym, entry] of cnbcMap.entries()) {
+    resolved.set(sym, entry.quote);
+  }
+  for (const [sym, entry] of tvTwMap.entries()) {
+    resolved.set(sym, entry.quote);
+  }
+
+  // 僅對批次直連未涵蓋或休市時段的標的，走單檔 FinMind / Yahoo 備援
+  const remaining = unique.filter((sym) => !resolved.has(sym));
+  if (remaining.length > 0) {
+    const fallbackQuotes = await Promise.all(remaining.map((sym) => fetchSingleQuote(sym)));
+    for (const q of fallbackQuotes) {
+      resolved.set(q.symbol, q);
+    }
+  }
+
+  const quotes = unique
+    .map((sym) => resolved.get(sym))
+    .filter((q): q is QuoteItem => Boolean(q));
+
   return {
     quotes,
     tw_market_open: twOpen,
@@ -577,6 +965,26 @@ export function mergeDailyBars(
   return sanitizeAndSortBars(Array.from(byDate.values()));
 }
 
+async function fetchDirectLiveDailyBar(
+  norm: string,
+  market: MarketType,
+  forceRefresh = false
+): Promise<OHLCVBar | null> {
+  const cacheKey = `live_bar_direct:${norm}`;
+  if (!forceRefresh) {
+    const cached = getLocalCache<OHLCVBar>(cacheKey, false);
+    if (cached.data && cached.data.close > 0) {
+      return cached.data;
+    }
+  }
+
+  const batchMap =
+    market === 'US'
+      ? await fetchCnbcBatchQuotes([norm])
+      : await fetchTradingViewTwBatchQuotes([norm]);
+  return batchMap.get(norm)?.liveBar ?? null;
+}
+
 async function fetchYahooRecentDailyBars(
   symbol: string,
   market: MarketType,
@@ -657,6 +1065,7 @@ export async function getOHLCVPure(
 
   if (forceRefresh) {
     removeLocalCache(`quote:${norm}`);
+    removeLocalCache(`live_bar_direct:${norm}`);
   } else {
     const fresh = getLocalCache<OHLCVResponse>(cacheKey, false);
     if (fresh.data && fresh.data.bars.length > 0) {
@@ -714,7 +1123,7 @@ export async function getOHLCVPure(
     }
   }
 
-  // 第二層：盤中或剛收盤空窗期，疊加 Yahoo 近 5 日最新 K 棒，即時補齊今日進行中的 K 棒
+  // 第二層：盤中或剛收盤空窗期，優先透過 CNBC / TradingView 直連疊加當日即時 K 棒（免慢速 Proxy）
   const todayStr = getMarketTodayDateStr(market);
   const latestHistDate = histDaily[histDaily.length - 1]?.time ?? '';
   const needsLiveOverlay =
@@ -726,19 +1135,43 @@ export async function getOHLCVPure(
   let isLive = false;
 
   if (needsLiveOverlay) {
+    let overlaid = false;
     try {
-      const liveBars = await fetchYahooRecentDailyBars(norm, market, forceRefresh);
-      if (liveBars.length > 0) {
-        const merged = mergeDailyBars(histDaily, liveBars, open ? todayStr : undefined);
+      const directBar = await fetchDirectLiveDailyBar(norm, market, forceRefresh);
+      if (directBar) {
+        const merged = mergeDailyBars(histDaily, [directBar], open ? todayStr : undefined);
         const latestMergedDate = merged[merged.length - 1]?.time ?? '';
         if (merged.length > histDaily.length || latestMergedDate >= todayStr) {
-          source = source === 'finmind' ? 'finmind+yahoo-live' : source;
+          source =
+            source === 'finmind'
+              ? market === 'US'
+                ? 'finmind+cnbc-live'
+                : 'finmind+tv-live'
+              : source;
           isLive = open && latestMergedDate === todayStr;
         }
         mergedDaily = merged;
+        overlaid = true;
       }
     } catch {
-      // Yahoo 暫時失敗時仍保留既有歷史日線，不中斷看盤
+      // 直連失敗則往下退回 Yahoo CORS Proxy
+    }
+
+    if (!overlaid) {
+      try {
+        const liveBars = await fetchYahooRecentDailyBars(norm, market, forceRefresh);
+        if (liveBars.length > 0) {
+          const merged = mergeDailyBars(histDaily, liveBars, open ? todayStr : undefined);
+          const latestMergedDate = merged[merged.length - 1]?.time ?? '';
+          if (merged.length > histDaily.length || latestMergedDate >= todayStr) {
+            source = source === 'finmind' ? 'finmind+yahoo-live' : source;
+            isLive = open && latestMergedDate === todayStr;
+          }
+          mergedDaily = merged;
+        }
+      } catch {
+        // Yahoo 暫時失敗時仍保留既有歷史日線，不中斷看盤
+      }
     }
   }
 

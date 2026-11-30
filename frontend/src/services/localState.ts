@@ -41,7 +41,7 @@ function createDefaultWatchlist(): WatchlistState {
     preferences: {
       theme: 'dark',
       color_mode: 'by_market',
-      polling_interval_sec: 45,
+      polling_interval_sec: 10,
       default_timeframe: '1d',
       right_panel_open: true,
       watchlist_group_by_market: true,

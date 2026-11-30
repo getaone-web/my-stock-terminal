@@ -34,6 +34,10 @@ export interface QuoteItem {
   change: number | null;
   change_percent: number | null;
   volume: number | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  trade_date?: string | null;
   currency: string;
   market_open: boolean;
   market_status_label: string;
