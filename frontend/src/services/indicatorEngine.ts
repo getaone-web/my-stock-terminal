@@ -66,6 +66,21 @@ export const BUILTIN_AND_CUSTOM_INDICATORS: IndicatorMetadata[] = [
     overlay: true,
     default_params: { fast_period: 9, slow_period: 21 },
   },
+  {
+    id: 'triple_supertrend',
+    name: '三線紅綠燈 Supertrend',
+    description: 'Pine Script v6 轉譯：三組乘數 Supertrend 紅綠燈共振，三線翻綠偏多／翻紅偏空',
+    category: 'custom',
+    overlay: true,
+    default_params: {
+      atrPeriod1: 10,
+      factor1: 1.0,
+      atrPeriod2: 10,
+      factor2: 2.0,
+      atrPeriod3: 10,
+      factor3: 3.0,
+    },
+  },
 ];
 
 function calcSma(values: number[], period: number): Array<number | null> {
@@ -390,6 +405,139 @@ function computeEmaCrossCustom(bars: OHLCVBar[], params: Record<string, number>)
   };
 }
 
+/** 計算單條 Pine Script `ta.supertrend(factor, atrPeriod)`（dir = -1 多頭綠色、+1 空頭紅色） */
+function calcSupertrendRaw(
+  bars: OHLCVBar[],
+  atrPeriod: number,
+  factor: number
+): { values: Array<number | null>; dirs: number[] } {
+  const period = Math.max(1, Math.round(atrPeriod));
+  const mult = Number(factor) > 0 ? Number(factor) : 1.0;
+  const n = bars.length;
+
+  const tr = new Array<number>(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    tr[i] =
+      i === 0
+        ? bars[i].high - bars[i].low
+        : Math.max(
+            bars[i].high - bars[i].low,
+            Math.abs(bars[i].high - bars[i - 1].close),
+            Math.abs(bars[i].low - bars[i - 1].close)
+          );
+  }
+
+  const atr = new Array<number>(n).fill(0);
+  let rma = 0;
+  for (let i = 0; i < n; i++) {
+    rma = i < period ? (rma * i + tr[i]) / (i + 1) : (rma * (period - 1) + tr[i]) / period;
+    atr[i] = rma;
+  }
+
+  const finalUpper = new Array<number>(n).fill(0);
+  const finalLower = new Array<number>(n).fill(0);
+  const dirs = new Array<number>(n).fill(-1);
+  const values: Array<number | null> = new Array(n).fill(null);
+
+  for (let i = 0; i < n; i++) {
+    const hl2 = (bars[i].high + bars[i].low) / 2;
+    const basicUpper = hl2 + mult * atr[i];
+    const basicLower = hl2 - mult * atr[i];
+
+    if (i === 0) {
+      finalUpper[i] = basicUpper;
+      finalLower[i] = basicLower;
+      dirs[i] = -1;
+    } else {
+      finalUpper[i] =
+        basicUpper < finalUpper[i - 1] || bars[i - 1].close > finalUpper[i - 1]
+          ? basicUpper
+          : finalUpper[i - 1];
+      finalLower[i] =
+        basicLower > finalLower[i - 1] || bars[i - 1].close < finalLower[i - 1]
+          ? basicLower
+          : finalLower[i - 1];
+
+      if (dirs[i - 1] < 0) {
+        dirs[i] = bars[i].close < finalLower[i] ? 1 : -1;
+      } else {
+        dirs[i] = bars[i].close > finalUpper[i] ? -1 : 1;
+      }
+    }
+
+    if (i >= period) {
+      values[i] = Number((dirs[i] < 0 ? finalLower[i] : finalUpper[i]).toFixed(4));
+    }
+  }
+
+  return { values, dirs };
+}
+
+/** 轉譯 Pine Script v6：三線紅綠燈 Supertrend (整合版 v6) */
+function computeTripleSupertrend(
+  bars: OHLCVBar[],
+  params: Record<string, number>
+): IndicatorResult {
+  const atrPeriod1 = Math.max(1, Math.round(params.atrPeriod1 ?? 10));
+  const factor1 = Number(params.factor1 ?? 1.0) || 1.0;
+  const atrPeriod2 = Math.max(1, Math.round(params.atrPeriod2 ?? 10));
+  const factor2 = Number(params.factor2 ?? 2.0) || 2.0;
+  const atrPeriod3 = Math.max(1, Math.round(params.atrPeriod3 ?? 10));
+  const factor3 = Number(params.factor3 ?? 3.0) || 3.0;
+
+  const r1 = calcSupertrendRaw(bars, atrPeriod1, factor1);
+  const r2 = calcSupertrendRaw(bars, atrPeriod2, factor2);
+  const r3 = calcSupertrendRaw(bars, atrPeriod3, factor3);
+
+  const buildColoredLine = (raw: { values: Array<number | null>; dirs: number[] }): IndicatorLinePoint[] =>
+    bars.map((b, i) => ({
+      time: b.time,
+      value: raw.values[i],
+      color: raw.dirs[i] < 0 ? '#22C55E' : '#EF4444',
+    }));
+
+  const warmup = Math.max(atrPeriod1, atrPeriod2, atrPeriod3);
+  const markers: IndicatorMarker[] = [];
+
+  for (let i = warmup + 1; i < bars.length; i++) {
+    const allGreen = r1.dirs[i] < 0 && r2.dirs[i] < 0 && r3.dirs[i] < 0;
+    const prevAllGreen = r1.dirs[i - 1] < 0 && r2.dirs[i - 1] < 0 && r3.dirs[i - 1] < 0;
+    const allRed = r1.dirs[i] > 0 && r2.dirs[i] > 0 && r3.dirs[i] > 0;
+    const prevAllRed = r1.dirs[i - 1] > 0 && r2.dirs[i - 1] > 0 && r3.dirs[i - 1] > 0;
+
+    if (allGreen && !prevAllGreen) {
+      markers.push({
+        time: bars[i].time,
+        position: 'belowBar',
+        color: '#22C55E',
+        shape: 'arrowUp',
+        text: '三線翻綠',
+      });
+    } else if (allRed && !prevAllRed) {
+      markers.push({
+        time: bars[i].time,
+        position: 'aboveBar',
+        color: '#EF4444',
+        shape: 'arrowDown',
+        text: '三線翻紅',
+      });
+    }
+  }
+
+  return {
+    id: 'triple_supertrend',
+    name: '三線紅綠燈 Supertrend',
+    overlay: true,
+    series: [
+      { key: 'st1', label: `ST1(${factor1})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r1) },
+      { key: 'st2', label: `ST2(${factor2})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r2) },
+      { key: 'st3', label: `ST3(${factor3})`, series_type: 'line', color: '#22C55E', line_width: 2, line_style: 'solid', data: buildColoredLine(r3) },
+    ],
+    markers,
+    reference_lines: [],
+  };
+}
+
 export function computeIndicatorsPure(
   symbol: string,
   timeframe: TimeframeType,
@@ -420,6 +568,9 @@ export function computeIndicatorsPure(
         break;
       case 'ema_cross_signal':
         results.push(computeEmaCrossCustom(bars, params));
+        break;
+      case 'triple_supertrend':
+        results.push(computeTripleSupertrend(bars, params));
         break;
       default:
         break;

@@ -84,6 +84,12 @@ const PARAM_LABELS_ZH: Record<string, string> = {
   slow_period: '慢線',
   length: '長度',
   std_dev: '標準差',
+  atrPeriod1: '線1 ATR週期',
+  factor1: '線1 乘數',
+  atrPeriod2: '線2 ATR週期',
+  factor2: '線2 乘數',
+  atrPeriod3: '線3 ATR週期',
+  factor3: '線3 乘數',
 };
 
 function getParamLabel(key: string): string {
@@ -91,11 +97,13 @@ function getParamLabel(key: string): string {
 }
 
 function getParamStep(key: string): number {
+  if (key.startsWith('factor')) return 0.1;
   if (key === 'multiplier' || key === 'std_dev') return 0.5;
   return 1;
 }
 
 function getParamMin(key: string): number {
+  if (key.startsWith('factor')) return 0.1;
   if (key === 'multiplier' || key === 'std_dev') return 0.5;
   return 1;
 }
