@@ -27,6 +27,14 @@ export const BUILTIN_AND_CUSTOM_INDICATORS: IndicatorMetadata[] = [
     default_params: { p1: 12, p2: 26 },
   },
   {
+    id: 'bollinger',
+    name: 'Bollinger Bands 布林帶',
+    description: '於主圖顯示中軌均線與上下標準差通道，辨識波動收斂與突破',
+    category: 'builtin',
+    overlay: true,
+    default_params: { length: 20, std_dev: 2.0 },
+  },
+  {
     id: 'supertrend',
     name: 'Supertrend 超級趨勢',
     description: '結合 ATR 波動度判斷多空趨勢切換與進出訊號',
@@ -144,6 +152,52 @@ function computeEmaIndicator(bars: OHLCVBar[], params: Record<string, number>): 
     series: [
       { key: `ema${p1}`, label: `EMA${p1}`, series_type: 'line', color: '#22D3EE', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcEma(closes, p1)) },
       { key: `ema${p2}`, label: `EMA${p2}`, series_type: 'line', color: '#FB923C', line_width: 2, line_style: 'solid', data: toLinePoints(bars, calcEma(closes, p2)) },
+    ],
+    markers: [],
+    reference_lines: [],
+  };
+}
+
+/** 計算布林帶（Bollinger Bands）：中軌為 SMA，上下軌使用母體標準差（÷ N，與 TradingView ta.stdev 一致） */
+function computeBollingerIndicator(
+  bars: OHLCVBar[],
+  params: Record<string, number>
+): IndicatorResult {
+  const length = Math.max(2, Math.round(params.length ?? 20));
+  const stdDev = Number(params.std_dev) > 0 ? Number(params.std_dev) : 2.0;
+  const n = bars.length;
+
+  const upperArr: Array<number | null> = new Array(n).fill(null);
+  const basisArr: Array<number | null> = new Array(n).fill(null);
+  const lowerArr: Array<number | null> = new Array(n).fill(null);
+
+  for (let i = length - 1; i < n; i++) {
+    let sum = 0;
+    for (let j = i - length + 1; j <= i; j++) {
+      sum += bars[j].close;
+    }
+    const basis = sum / length;
+
+    let sqSum = 0;
+    for (let j = i - length + 1; j <= i; j++) {
+      const diff = bars[j].close - basis;
+      sqSum += diff * diff;
+    }
+    const sigma = Math.sqrt(sqSum / length);
+
+    basisArr[i] = Number(basis.toFixed(4));
+    upperArr[i] = Number((basis + stdDev * sigma).toFixed(4));
+    lowerArr[i] = Number((basis - stdDev * sigma).toFixed(4));
+  }
+
+  return {
+    id: 'bollinger',
+    name: `布林帶(${length}, ${stdDev})`,
+    overlay: true,
+    series: [
+      { key: 'bb_upper', label: 'BB上軌', series_type: 'line', color: '#3B82F6', line_width: 1, line_style: 'solid', data: toLinePoints(bars, upperArr) },
+      { key: 'bb_basis', label: `BB中(${length})`, series_type: 'line', color: '#F97316', line_width: 1, line_style: 'dashed', data: toLinePoints(bars, basisArr) },
+      { key: 'bb_lower', label: 'BB下軌', series_type: 'line', color: '#3B82F6', line_width: 1, line_style: 'solid', data: toLinePoints(bars, lowerArr) },
     ],
     markers: [],
     reference_lines: [],
@@ -566,6 +620,9 @@ export function computeIndicatorsPure(
         break;
       case 'ema':
         results.push(computeEmaIndicator(bars, params));
+        break;
+      case 'bollinger':
+        results.push(computeBollingerIndicator(bars, params));
         break;
       case 'supertrend':
         results.push(computeSupertrendIndicator(bars, params));

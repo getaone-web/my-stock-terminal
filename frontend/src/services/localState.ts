@@ -44,6 +44,8 @@ function createDefaultWatchlist(): WatchlistState {
       polling_interval_sec: 45,
       default_timeframe: '1d',
       right_panel_open: true,
+      watchlist_group_by_market: true,
+      watchlist_market_order: 'TW_FIRST',
     },
   };
 }

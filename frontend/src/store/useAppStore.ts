@@ -26,6 +26,8 @@ interface AppStore {
   leftPanelCompact: boolean;
   rightPanelOpen: boolean;
   activeRightTab: 'fundamentals' | 'news';
+  watchlistGroupByMarket: boolean;
+  watchlistMarketOrder: 'TW_FIRST' | 'US_FIRST';
 
   // 自選股與目前選中標的
   watchlistState: WatchlistState | null;
@@ -53,6 +55,8 @@ interface AppStore {
   setRightPanelOpen: (open: boolean) => void;
   toggleRightPanel: () => void;
   setActiveRightTab: (tab: 'fundamentals' | 'news') => void;
+  setWatchlistGroupByMarket: (grouped: boolean) => void;
+  setWatchlistMarketOrder: (order: 'TW_FIRST' | 'US_FIRST') => void;
 
   setWatchlistState: (state: WatchlistState) => void;
   setSelectedSymbol: (symbol: string) => void;
@@ -77,6 +81,7 @@ interface AppStore {
 const DEFAULT_ENABLED_INDICATORS: Record<string, ActiveIndicatorConfig> = {
   sma: { id: 'sma', enabled: true, params: { p1: 5, p2: 20, p3: 60, p4: 200 } },
   ema: { id: 'ema', enabled: false, params: { p1: 12, p2: 26 } },
+  bollinger: { id: 'bollinger', enabled: false, params: { length: 20, std_dev: 2 } },
   supertrend: { id: 'supertrend', enabled: false, params: { period: 10, multiplier: 3 } },
   macd: { id: 'macd', enabled: true, params: { fast: 12, slow: 26, signal: 9 } },
   rsi: { id: 'rsi', enabled: false, params: { period: 14 } },
@@ -89,6 +94,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   leftPanelCompact: false,
   rightPanelOpen: true,
   activeRightTab: 'fundamentals',
+  watchlistGroupByMarket: true,
+  watchlistMarketOrder: 'TW_FIRST',
 
   watchlistState: null,
   selectedSymbol: '2330.TW',
@@ -120,6 +127,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
   setActiveRightTab: (activeRightTab) => set({ activeRightTab }),
+  setWatchlistGroupByMarket: (watchlistGroupByMarket) => set({ watchlistGroupByMarket }),
+  setWatchlistMarketOrder: (watchlistMarketOrder) => set({ watchlistMarketOrder }),
 
   setWatchlistState: (watchlistState) => {
     const prefs = watchlistState.preferences;
@@ -137,6 +146,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         colorMode: prefs?.color_mode ?? s.colorMode,
         leftPanelCompact: prefs?.left_panel_compact ?? s.leftPanelCompact,
         rightPanelOpen: prefs?.right_panel_open ?? s.rightPanelOpen,
+        watchlistGroupByMarket: prefs?.watchlist_group_by_market ?? s.watchlistGroupByMarket,
+        watchlistMarketOrder: prefs?.watchlist_market_order ?? s.watchlistMarketOrder,
         selectedSymbol: hasSelected ? s.selectedSymbol : fallbackSymbol,
         enabledIndicators: watchlistState.indicators ?? s.enabledIndicators,
       };

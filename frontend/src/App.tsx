@@ -24,6 +24,7 @@ import type {
   SearchResultItem,
   SyncConflictInfo,
   UserPreferences,
+  WatchlistItem,
   WatchlistState,
 } from './types/market';
 
@@ -263,30 +264,40 @@ export default function App() {
       }
 
       const nowIso = new Date().toISOString();
-      const maxOrder = current.items.reduce(
-        (max, cur) => Math.max(max, cur.sort_order),
-        -1
-      );
-
       setSelectedSymbol(item.symbol);
 
       void persistWatchlist(
         (prev) => {
           const nextDeleted = { ...prev.deleted_symbols };
           delete nextDeleted[item.symbol];
+
+          const sortedPrev = [...prev.items].sort((a, b) => a.sort_order - b.sort_order);
+          const newItem: WatchlistItem = {
+            symbol: item.symbol,
+            name: item.name,
+            market: item.market,
+            added_at: nowIso,
+            sort_order: sortedPrev.length,
+          };
+
+          // 若清單已有同市場標的，優先插入該市場區塊末端並重編 sort_order，維持市場分區整潔
+          let insertIdx = sortedPrev.length;
+          for (let i = sortedPrev.length - 1; i >= 0; i--) {
+            if (sortedPrev[i].market === item.market) {
+              insertIdx = i + 1;
+              break;
+            }
+          }
+          const nextItems = [
+            ...sortedPrev.slice(0, insertIdx),
+            newItem,
+            ...sortedPrev.slice(insertIdx),
+          ].map((entry, idx) => ({ ...entry, sort_order: idx }));
+
           return {
             ...prev,
             deleted_symbols: nextDeleted,
-            items: [
-              ...prev.items,
-              {
-                symbol: item.symbol,
-                name: item.name,
-                market: item.market,
-                added_at: nowIso,
-                sort_order: maxOrder + 1,
-              },
-            ],
+            items: nextItems,
           };
         },
         {
@@ -326,6 +337,29 @@ export default function App() {
           ...patch,
         },
       }));
+    },
+    [persistWatchlist]
+  );
+
+  const handleReorderWatchlist = useCallback(
+    (
+      nextItems: WatchlistItem[],
+      options?: { preferencesPatch?: Partial<UserPreferences>; successToast?: string }
+    ) => {
+      const normalized = nextItems.map((item, idx) => ({
+        ...item,
+        sort_order: idx,
+      }));
+      void persistWatchlist(
+        (prev) => ({
+          ...prev,
+          items: normalized,
+          preferences: options?.preferencesPatch
+            ? { ...prev.preferences, ...options.preferencesPatch }
+            : prev.preferences,
+        }),
+        options?.successToast ? { successToast: options.successToast } : undefined
+      );
     },
     [persistWatchlist]
   );
@@ -514,6 +548,7 @@ export default function App() {
           onRemoveSymbol={handleRemoveSymbol}
           onQuotesUpdate={handleQuotesUpdate}
           onPersistPreferences={handlePersistPreferences}
+          onReorderWatchlist={handleReorderWatchlist}
         />
 
         {/* 中欄：TradingView 互動 K 線與繪圖工作區 */}

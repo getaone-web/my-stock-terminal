@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowUpDown,
   Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  GripVertical,
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -19,6 +24,7 @@ import type {
   QuotesResponse,
   SearchResultItem,
   UserPreferences,
+  WatchlistItem,
 } from '../types/market';
 import {
   formatPercent,
@@ -26,6 +32,14 @@ import {
   formatRelativeTime,
   getChangeColorClasses,
 } from '../utils/formatters';
+import {
+  moveWatchlistItem,
+  organizeByChangePercent,
+  organizeByMarket,
+  organizeByMarketAndSymbol,
+  reorderWatchlistByDrag,
+  type WatchlistMarketOrder,
+} from '../utils/watchlistOrganize';
 
 export interface WatchlistSidebarProps {
   isWatchlistLoading?: boolean;
@@ -33,6 +47,10 @@ export interface WatchlistSidebarProps {
   onRemoveSymbol: (symbol: string) => void;
   onQuotesUpdate?: (data: QuotesResponse | undefined, isLoading: boolean) => void;
   onPersistPreferences?: (patch: Partial<UserPreferences>) => void;
+  onReorderWatchlist?: (
+    nextItems: WatchlistItem[],
+    options?: { preferencesPatch?: Partial<UserPreferences>; successToast?: string }
+  ) => void;
 }
 
 const MARKET_FILTER_OPTIONS: { value: 'ALL' | MarketType; label: string }[] = [
@@ -47,6 +65,7 @@ export function WatchlistSidebar({
   onRemoveSymbol,
   onQuotesUpdate,
   onPersistPreferences,
+  onReorderWatchlist,
 }: WatchlistSidebarProps) {
   const watchlistState = useAppStore((s) => s.watchlistState);
   const selectedSymbol = useAppStore((s) => s.selectedSymbol);
@@ -55,15 +74,28 @@ export function WatchlistSidebar({
   const setMarketFilter = useAppStore((s) => s.setMarketFilter);
   const leftPanelCompact = useAppStore((s) => s.leftPanelCompact);
   const setLeftPanelCompact = useAppStore((s) => s.setLeftPanelCompact);
+  const watchlistGroupByMarket = useAppStore((s) => s.watchlistGroupByMarket);
+  const setWatchlistGroupByMarket = useAppStore((s) => s.setWatchlistGroupByMarket);
+  const watchlistMarketOrder = useAppStore((s) => s.watchlistMarketOrder);
+  const setWatchlistMarketOrder = useAppStore((s) => s.setWatchlistMarketOrder);
   const isRedUp = useAppStore((s) => s.isRedUp);
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState(0);
+  const [organizeOpen, setOrganizeOpen] = useState(false);
+  const [isReorderMode, setIsReorderMode] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<MarketType, boolean>>({
+    TW: false,
+    US: false,
+  });
+  const [draggingSymbol, setDraggingSymbol] = useState<string | null>(null);
+  const [dragOverSymbol, setDragOverSymbol] = useState<string | null>(null);
 
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const organizeRef = useRef<HTMLDivElement | null>(null);
 
   // 250ms 防抖搜尋
   useEffect(() => {
@@ -78,7 +110,7 @@ export function WatchlistSidebar({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  // 點擊外部關閉自動補完清單
+  // 點擊外部或按 Escape 關閉自動補完清單與整理選單
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
       if (
@@ -87,9 +119,24 @@ export function WatchlistSidebar({
       ) {
         setDropdownOpen(false);
       }
+      if (
+        organizeRef.current &&
+        !organizeRef.current.contains(event.target as Node)
+      ) {
+        setOrganizeOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOrganizeOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
   }, []);
 
   const searchQuery = useQuery({
@@ -210,8 +257,99 @@ export function WatchlistSidebar({
   };
 
   const anyMarketOpen = quotesQuery.data?.any_market_open ?? false;
+  const shouldGroupByMarket = marketFilter === 'ALL' && watchlistGroupByMarket;
+
+  const groupedSections = useMemo(() => {
+    if (!shouldGroupByMarket) return [];
+    const orderList: MarketType[] =
+      watchlistMarketOrder === 'US_FIRST' ? ['US', 'TW'] : ['TW', 'US'];
+    return orderList
+      .map((mkt) => ({
+        market: mkt,
+        label: mkt === 'TW' ? '台股自選' : '美股自選',
+        shortLabel: mkt === 'TW' ? '台股' : '美股',
+        items: filteredItems.filter((item) => item.market === mkt),
+      }))
+      .filter((sec) => sec.items.length > 0);
+  }, [shouldGroupByMarket, watchlistMarketOrder, filteredItems]);
+
+  const toggleGroupCollapsed = (mkt: MarketType) => {
+    setCollapsedGroups((prev) => ({ ...prev, [mkt]: !prev[mkt] }));
+  };
+
+  const handleToggleGroupByMarket = () => {
+    const next = !watchlistGroupByMarket;
+    setWatchlistGroupByMarket(next);
+    onPersistPreferences?.({ watchlist_group_by_market: next });
+  };
+
+  const handleOrganizeMarketOrder = (order: WatchlistMarketOrder) => {
+    setWatchlistMarketOrder(order);
+    if (!watchlistGroupByMarket) {
+      setWatchlistGroupByMarket(true);
+    }
+    const nextItems = organizeByMarket(items, order);
+    onReorderWatchlist?.(nextItems, {
+      preferencesPatch: {
+        watchlist_group_by_market: true,
+        watchlist_market_order: order,
+      },
+      successToast:
+        order === 'TW_FIRST' ? '已將台股、美股整理歸類（台股在前）' : '已將美股、台股整理歸類（美股在前）',
+    });
+    setOrganizeOpen(false);
+  };
+
+  const handleOrganizeBySymbol = () => {
+    const nextItems = organizeByMarketAndSymbol(items, watchlistMarketOrder);
+    onReorderWatchlist?.(nextItems, {
+      successToast: '已依市場與代碼由小到大完成整理',
+    });
+    setOrganizeOpen(false);
+  };
+
+  const handleOrganizeByChangePercent = () => {
+    const nextItems = organizeByChangePercent(
+      items,
+      quotesMap,
+      watchlistGroupByMarket,
+      watchlistMarketOrder
+    );
+    onReorderWatchlist?.(nextItems, {
+      successToast: watchlistGroupByMarket
+        ? '已於台美股分區內依漲跌幅由強到弱排序'
+        : '已依今日漲跌幅由強到弱排序',
+    });
+    setOrganizeOpen(false);
+  };
+
+  const handleMoveItem = (symbol: string, direction: 'up' | 'down') => {
+    const nextItems = moveWatchlistItem(items, symbol, direction, shouldGroupByMarket);
+    onReorderWatchlist?.(nextItems);
+  };
+
+  const handleDropOnItem = (targetSymbol: string) => {
+    if (!draggingSymbol || draggingSymbol === targetSymbol) {
+      setDraggingSymbol(null);
+      setDragOverSymbol(null);
+      return;
+    }
+    const nextItems = reorderWatchlistByDrag(
+      items,
+      draggingSymbol,
+      targetSymbol,
+      shouldGroupByMarket
+    );
+    onReorderWatchlist?.(nextItems);
+    setDraggingSymbol(null);
+    setDragOverSymbol(null);
+  };
 
   const handleToggleCompact = (nextCompact: boolean) => {
+    if (nextCompact) {
+      setIsReorderMode(false);
+      setOrganizeOpen(false);
+    }
     setLeftPanelCompact(nextCompact);
     onPersistPreferences?.({ left_panel_compact: nextCompact });
   };
@@ -270,6 +408,91 @@ export function WatchlistSidebar({
           {filteredItems.length === 0 ? (
             <div className="px-2 py-8 text-center text-[10px] text-[#64748B] dark:text-[#94A3B8]">
               無標的
+            </div>
+          ) : shouldGroupByMarket ? (
+            <div>
+              {groupedSections.map((sec) => {
+                const isCollapsed = collapsedGroups[sec.market];
+                return (
+                  <div key={sec.market} className="border-b border-[#E2E8F0]/70 last:border-b-0 dark:border-[#263142]/60">
+                    <button
+                      type="button"
+                      onClick={() => toggleGroupCollapsed(sec.market)}
+                      title={`${isCollapsed ? '展開' : '收合'}${sec.label}`}
+                      className="flex w-full cursor-pointer items-center justify-between bg-[#F8FAFC] px-2 py-1.5 text-[10px] font-semibold text-[#475569] transition-colors duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB] dark:bg-[#0B1120]/70 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
+                    >
+                      <span className="flex items-center gap-1">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            sec.market === 'TW' ? 'bg-sky-500' : 'bg-indigo-500'
+                          }`}
+                        />
+                        <span>{sec.shortLabel}</span>
+                        <span className="font-num opacity-75">{sec.items.length}</span>
+                      </span>
+                      {isCollapsed ? (
+                        <ChevronRight className="h-3 w-3 opacity-70" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 opacity-70" />
+                      )}
+                    </button>
+                    {!isCollapsed && (
+                      <ul className="divide-y divide-[#E2E8F0]/70 dark:divide-[#263142]/60">
+                        {sec.items.map((item) => {
+                          const quote = quotesMap.get(item.symbol);
+                          const isSelected = selectedSymbol === item.symbol;
+                          const redUp = isRedUp(item.market);
+                          const changeColors = getChangeColorClasses(
+                            quote?.change_percent ?? quote?.change,
+                            redUp
+                          );
+                          const priceText = formatPrice(quote?.price, item.market, quote?.currency);
+                          const pctText = formatPercent(quote?.change_percent);
+                          const displayName = quote?.name || item.name;
+
+                          return (
+                            <li key={item.symbol}>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedSymbol(item.symbol)}
+                                title={`${item.symbol} ${displayName}｜${priceText} (${pctText})`}
+                                className={`relative flex w-full cursor-pointer flex-col gap-0.5 px-2 py-2 text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                                  isSelected
+                                    ? 'bg-[#2563EB]/10 dark:bg-[#38BDF8]/12'
+                                    : 'hover:bg-[#F8FAFC] active:bg-[#F1F5F9] dark:hover:bg-[#1E293B]/55 dark:active:bg-[#1E293B]'
+                                }`}
+                              >
+                                {isSelected && (
+                                  <span className="absolute top-1 bottom-1 left-0 w-[3px] rounded-r-full bg-[#2563EB] dark:bg-[#38BDF8]" />
+                                )}
+                                <span
+                                  className={`font-num truncate text-[11px] font-semibold ${
+                                    isSelected
+                                      ? 'text-[#2563EB] dark:text-[#38BDF8]'
+                                      : 'text-[#0F172A] dark:text-[#F8FAFC]'
+                                  }`}
+                                >
+                                  {item.symbol}
+                                </span>
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-num truncate text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                                    {priceText}
+                                  </span>
+                                  <span
+                                    className={`font-num shrink-0 rounded px-1 py-[0.5px] text-[9.5px] font-semibold ${changeColors.badge}`}
+                                  >
+                                    {pctText}
+                                  </span>
+                                </div>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <ul className="divide-y divide-[#E2E8F0]/70 dark:divide-[#263142]/60">
@@ -492,6 +715,113 @@ export function WatchlistSidebar({
           </div>
 
           <div className="flex items-center gap-0.5">
+            {/* 整理選單按鈕與下拉面板 */}
+            <div ref={organizeRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setOrganizeOpen((prev) => !prev)}
+                aria-expanded={organizeOpen}
+                aria-haspopup="menu"
+                title="整理與排序自選股"
+                aria-label="整理與排序自選股"
+                className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                  organizeOpen || isReorderMode
+                    ? 'bg-[#2563EB]/12 text-[#2563EB] dark:bg-[#38BDF8]/15 dark:text-[#38BDF8]'
+                    : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
+                }`}
+              >
+                <ArrowUpDown className="h-3.5 w-3.5" />
+              </button>
+
+              {organizeOpen && (
+                <div
+                  role="menu"
+                  aria-label="自選股整理選單"
+                  className="absolute right-0 z-40 mt-1.5 w-60 overflow-hidden rounded-xl border border-[#E2E8F0] bg-white p-1.5 shadow-2xl dark:border-[#263142] dark:bg-[#0F172A]"
+                >
+                  <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                    顯示方式
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={watchlistGroupByMarket}
+                    onClick={handleToggleGroupByMarket}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs font-medium text-[#0F172A] transition-colors duration-150 hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#F8FAFC] dark:hover:bg-[#1E293B] dark:focus-visible:ring-[#38BDF8]"
+                  >
+                    <span>依市場分組顯示（台／美股）</span>
+                    <span
+                      className={`flex h-4 w-4 items-center justify-center rounded border ${
+                        watchlistGroupByMarket
+                          ? 'border-[#2563EB] bg-[#2563EB] text-white dark:border-[#38BDF8] dark:bg-[#38BDF8] dark:text-[#0B1120]'
+                          : 'border-[#CBD5E1] dark:border-[#475569]'
+                      }`}
+                    >
+                      {watchlistGroupByMarket && <Check className="h-3 w-3" />}
+                    </span>
+                  </button>
+
+                  <div className="my-1.5 border-t border-[#E2E8F0] dark:border-[#263142]" />
+
+                  <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                    一鍵整理順序
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleOrganizeMarketOrder('TW_FIRST')}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-[#0F172A] transition-colors duration-150 hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#F8FAFC] dark:hover:bg-[#1E293B] dark:focus-visible:ring-[#38BDF8]"
+                  >
+                    <span>台股歸一起（台股在前）</span>
+                    {watchlistGroupByMarket && watchlistMarketOrder === 'TW_FIRST' && (
+                      <Check className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#38BDF8]" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleOrganizeMarketOrder('US_FIRST')}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-[#0F172A] transition-colors duration-150 hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#F8FAFC] dark:hover:bg-[#1E293B] dark:focus-visible:ring-[#38BDF8]"
+                  >
+                    <span>美股歸一起（美股在前）</span>
+                    {watchlistGroupByMarket && watchlistMarketOrder === 'US_FIRST' && (
+                      <Check className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#38BDF8]" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleOrganizeBySymbol}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-[#0F172A] transition-colors duration-150 hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#F8FAFC] dark:hover:bg-[#1E293B] dark:focus-visible:ring-[#38BDF8]"
+                  >
+                    <span>依市場＋代碼由小到大</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleOrganizeByChangePercent}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-[#0F172A] transition-colors duration-150 hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#F8FAFC] dark:hover:bg-[#1E293B] dark:focus-visible:ring-[#38BDF8]"
+                  >
+                    <span>依今日漲跌幅由強到弱</span>
+                  </button>
+
+                  <div className="my-1.5 border-t border-[#E2E8F0] dark:border-[#263142]" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsReorderMode((prev) => !prev);
+                      setOrganizeOpen(false);
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs font-medium text-[#2563EB] transition-colors duration-150 hover:bg-[#2563EB]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#38BDF8] dark:hover:bg-[#38BDF8]/12 dark:focus-visible:ring-[#38BDF8]"
+                  >
+                    <span>{isReorderMode ? '結束手動調整順序' : '手動調整順序（拖曳／上下移）'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => void quotesQuery.refetch()}
@@ -538,6 +868,22 @@ export function WatchlistSidebar({
         </div>
       </div>
 
+      {/* 手動調整順序提示列 */}
+      {isReorderMode && filteredItems.length > 0 && (
+        <div className="flex items-center justify-between border-b border-sky-500/20 bg-sky-500/[0.07] px-3 py-1.5 text-[11px] dark:border-sky-400/20 dark:bg-sky-400/10">
+          <span className="font-medium text-sky-700 dark:text-sky-300">
+            調整順序中（可拖曳或點箭頭）
+          </span>
+          <button
+            type="button"
+            onClick={() => setIsReorderMode(false)}
+            className="cursor-pointer rounded-md bg-sky-500 px-2 py-0.5 text-[11px] font-semibold text-white transition-all duration-200 hover:bg-sky-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+          >
+            完成
+          </button>
+        </div>
+      )}
+
       {/* 自選股列表區 */}
       <div className="flex-1 overflow-y-auto">
         {isWatchlistLoading && items.length === 0 ? (
@@ -560,46 +906,95 @@ export function WatchlistSidebar({
               使用上方搜尋框輸入代碼或中文名稱即可立即加入追蹤。
             </p>
           </div>
-        ) : (
-          <ul className="divide-y divide-[#E2E8F0]/70 dark:divide-[#263142]/60">
-            {filteredItems.map((item) => {
-              const quote = quotesMap.get(item.symbol);
-              const isSelected = selectedSymbol === item.symbol;
-              const redUp = isRedUp(item.market);
-              const changeColors = getChangeColorClasses(
-                quote?.change_percent ?? quote?.change,
-                redUp
-              );
+        ) : (() => {
+          const renderItemRow = (
+            item: WatchlistItem,
+            idxInSection: number,
+            sectionLength: number
+          ) => {
+            const quote = quotesMap.get(item.symbol);
+            const isSelected = selectedSymbol === item.symbol;
+            const redUp = isRedUp(item.market);
+            const changeColors = getChangeColorClasses(
+              quote?.change_percent ?? quote?.change,
+              redUp
+            );
+            const isDragTarget =
+              dragOverSymbol === item.symbol && draggingSymbol !== item.symbol;
 
-              return (
-                <li key={item.symbol} className="group relative">
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setSelectedSymbol(item.symbol)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedSymbol(item.symbol);
-                      }
-                    }}
-                    className={`relative flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 pr-8 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
-                      isSelected
-                        ? 'bg-[#2563EB]/8 dark:bg-[#38BDF8]/10'
-                        : 'hover:bg-[#F8FAFC] active:bg-[#F1F5F9] dark:hover:bg-[#1E293B]/55 dark:active:bg-[#1E293B]'
-                    }`}
-                  >
-                    {/* 選中指示條 */}
-                    {isSelected && (
-                      <span className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-[#2563EB] dark:bg-[#38BDF8]" />
+            return (
+              <li
+                key={item.symbol}
+                draggable={isReorderMode}
+                onDragStart={(e) => {
+                  if (!isReorderMode) return;
+                  setDraggingSymbol(item.symbol);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', item.symbol);
+                }}
+                onDragOver={(e) => {
+                  if (!isReorderMode) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverSymbol !== item.symbol) {
+                    setDragOverSymbol(item.symbol);
+                  }
+                }}
+                onDrop={(e) => {
+                  if (!isReorderMode) return;
+                  e.preventDefault();
+                  handleDropOnItem(item.symbol);
+                }}
+                onDragEnd={() => {
+                  setDraggingSymbol(null);
+                  setDragOverSymbol(null);
+                }}
+                className={`group relative ${
+                  draggingSymbol === item.symbol ? 'opacity-45' : ''
+                } ${
+                  isDragTarget
+                    ? 'border-t-2 border-t-[#2563EB] bg-[#2563EB]/5 dark:border-t-[#38BDF8] dark:bg-[#38BDF8]/8'
+                    : ''
+                }`}
+              >
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    if (!isReorderMode) setSelectedSymbol(item.symbol);
+                  }}
+                  onKeyDown={(e) => {
+                    if (!isReorderMode && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      setSelectedSymbol(item.symbol);
+                    }
+                  }}
+                  className={`relative flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                    isReorderMode ? 'pr-3' : 'pr-8'
+                  } ${
+                    isSelected && !isReorderMode
+                      ? 'bg-[#2563EB]/8 dark:bg-[#38BDF8]/10'
+                      : 'hover:bg-[#F8FAFC] active:bg-[#F1F5F9] dark:hover:bg-[#1E293B]/55 dark:active:bg-[#1E293B]'
+                  }`}
+                >
+                  {/* 選中指示條 */}
+                  {isSelected && !isReorderMode && (
+                    <span className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-[#2563EB] dark:bg-[#38BDF8]" />
+                  )}
+
+                  {/* 左側：拖曳手把（排序模式）+ 代碼、市場徽章與名稱 */}
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    {isReorderMode && (
+                      <GripVertical
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 cursor-grab text-[#94A3B8] active:cursor-grabbing dark:text-[#64748B]"
+                      />
                     )}
-
-                    {/* 左側：代碼、市場徽章與名稱 */}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`font-num truncate text-[13px] font-semibold ${
-                            isSelected
+                            isSelected && !isReorderMode
                               ? 'text-[#2563EB] dark:text-[#38BDF8]'
                               : 'text-[#0F172A] dark:text-[#F8FAFC]'
                           }`}
@@ -620,8 +1015,39 @@ export function WatchlistSidebar({
                         {quote?.name || item.name}
                       </div>
                     </div>
+                  </div>
 
-                    {/* 右側：最新價與漲跌幅 Badge（等寬右對齊） */}
+                  {/* 右側：排序模式顯示上下移按鈕；一般模式顯示最新價與漲跌幅 */}
+                  {isReorderMode ? (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={idxInSection === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleMoveItem(item.symbol, 'up');
+                        }}
+                        title={`將 ${item.symbol} 上移`}
+                        aria-label={`將 ${item.symbol} 上移`}
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#E2E8F0] bg-white text-[#475569] transition-all duration-150 hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-35 dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
+                      >
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idxInSection === sectionLength - 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleMoveItem(item.symbol, 'down');
+                        }}
+                        title={`將 ${item.symbol} 下移`}
+                        aria-label={`將 ${item.symbol} 下移`}
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#E2E8F0] bg-white text-[#475569] transition-all duration-150 hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-35 dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
                     <div className="shrink-0 text-right">
                       {quotesQuery.isLoading && !quote ? (
                         <div className="space-y-1">
@@ -643,9 +1069,11 @@ export function WatchlistSidebar({
                         </>
                       )}
                     </div>
-                  </div>
+                  )}
+                </div>
 
-                  {/* 滑鼠移過或鍵盤聚焦時浮現的低調刪除按鈕 */}
+                {/* 一般模式：滑鼠移過或鍵盤聚焦時浮現的低調刪除按鈕 */}
+                {!isReorderMode && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -658,11 +1086,67 @@ export function WatchlistSidebar({
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                )}
+              </li>
+            );
+          };
+
+          if (shouldGroupByMarket) {
+            return (
+              <div>
+                {groupedSections.map((sec) => {
+                  const isCollapsed = collapsedGroups[sec.market];
+                  return (
+                    <div
+                      key={sec.market}
+                      className="border-b border-[#E2E8F0] last:border-b-0 dark:border-[#263142]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleGroupCollapsed(sec.market)}
+                        aria-expanded={!isCollapsed}
+                        className="flex w-full cursor-pointer items-center justify-between bg-[#F8FAFC] px-3 py-1.5 text-[11px] font-semibold text-[#475569] transition-colors duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB] dark:bg-[#0B1120]/70 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          {isCollapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5 opacity-75" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 opacity-75" />
+                          )}
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              sec.market === 'TW' ? 'bg-sky-500' : 'bg-indigo-500'
+                            }`}
+                          />
+                          <span>{sec.label}</span>
+                        </span>
+                        <span className="font-num text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                          {sec.items.length} 檔
+                        </span>
+                      </button>
+
+                      {!isCollapsed && (
+                        <ul className="divide-y divide-[#E2E8F0]/70 dark:divide-[#263142]/60">
+                          {sec.items.map((item, idx) =>
+                            renderItemRow(item, idx, sec.items.length)
+                          )}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          }
+
+          return (
+            <ul className="divide-y divide-[#E2E8F0]/70 dark:divide-[#263142]/60">
+              {filteredItems.map((item, idx) =>
+                renderItemRow(item, idx, filteredItems.length)
+              )}
+            </ul>
+          );
+        })()}
       </div>
     </aside>
   );

@@ -200,6 +200,8 @@ export interface UserPreferences {
   default_timeframe: TimeframeType;
   right_panel_open: boolean;
   left_panel_compact?: boolean;
+  watchlist_group_by_market?: boolean;
+  watchlist_market_order?: 'TW_FIRST' | 'US_FIRST';
 }
 
 export interface SavedIndicatorConfig {

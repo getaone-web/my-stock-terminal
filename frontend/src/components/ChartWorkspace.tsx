@@ -33,6 +33,7 @@ import type {
   DrawingPoint,
   DrawingToolMode,
   IndicatorRequestItem,
+  IndicatorResult,
   MarketType,
   OHLCVBar,
   QuoteItem,
@@ -45,6 +46,10 @@ import type {
 import { calculateVolumeProfile } from '../utils/volumeProfileCalc';
 import { DrawingToolbar } from './chart/DrawingToolbar';
 import { IndicatorMenu } from './chart/IndicatorMenu';
+import {
+  BollingerBandFillPrimitive,
+  type BollingerFillPoint,
+} from './chart/primitives/BollingerBandFillPrimitive';
 import { DEFAULT_FIB_LEVELS, FibonacciPrimitive } from './chart/primitives/FibonacciPrimitive';
 import { TrendlinePrimitive } from './chart/primitives/TrendlinePrimitive';
 import { VolumeProfilePrimitive } from './chart/primitives/VolumeProfilePrimitive';
@@ -359,6 +364,7 @@ export function ChartWorkspace({
   const trendlinePrimitiveRef = useRef<TrendlinePrimitive | null>(null);
   const fibonacciPrimitiveRef = useRef<FibonacciPrimitive | null>(null);
   const volumeProfilePrimitiveRef = useRef<VolumeProfilePrimitive | null>(null);
+  const bollingerFillPrimitiveRef = useRef<BollingerBandFillPrimitive | null>(null);
 
   // 互動狀態與即時參考 Refs（避免滑鼠事件重新綁定造成抖動）
   const barsRef = useRef<OHLCVBar[]>([]);
@@ -713,12 +719,14 @@ export function ChartWorkspace({
       scaleMargins: { top: 0.8, bottom: 0 },
     });
 
-    // 建立 v5 Markers 外掛與三個自訂 Canvas Primitives
+    // 建立 v5 Markers 外掛與自訂 Canvas Primitives（布林帶填色置於最底層）
     const markersApi = createSeriesMarkers(candleSeries, []);
+    const bbFillPrimitive = new BollingerBandFillPrimitive();
     const vpPrimitive = new VolumeProfilePrimitive();
     const fibPrimitive = new FibonacciPrimitive();
     const trendPrimitive = new TrendlinePrimitive();
 
+    candleSeries.attachPrimitive(bbFillPrimitive);
     candleSeries.attachPrimitive(vpPrimitive);
     candleSeries.attachPrimitive(fibPrimitive);
     candleSeries.attachPrimitive(trendPrimitive);
@@ -727,6 +735,7 @@ export function ChartWorkspace({
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
     markersApiRef.current = markersApi;
+    bollingerFillPrimitiveRef.current = bbFillPrimitive;
     volumeProfilePrimitiveRef.current = vpPrimitive;
     fibonacciPrimitiveRef.current = fibPrimitive;
     trendlinePrimitiveRef.current = trendPrimitive;
@@ -821,6 +830,7 @@ export function ChartWorkspace({
       resizeObserver.disconnect();
       indicatorSeriesRef.current = [];
       markersApiRef.current = null;
+      bollingerFillPrimitiveRef.current = null;
       volumeProfilePrimitiveRef.current = null;
       fibonacciPrimitiveRef.current = null;
       trendlinePrimitiveRef.current = null;
@@ -886,6 +896,7 @@ export function ChartWorkspace({
       volumeSeries.setData(volData);
     }
 
+    bollingerFillPrimitiveRef.current?.setTheme(theme);
     syncPrimitivesState();
   }, [theme, redUp, syncPrimitivesState]);
 
@@ -992,8 +1003,40 @@ export function ChartWorkspace({
     const markersApi = markersApiRef.current;
     if (!chart) return;
 
+    const syncBollingerFill = (indicatorList: IndicatorResult[]) => {
+      const bb = indicatorList.find((ind) => ind.id === 'bollinger');
+      if (!bb) {
+        bollingerFillPrimitiveRef.current?.setData([], themeRef.current);
+        return;
+      }
+      const upperSeries = bb.series.find((s) => s.key === 'bb_upper');
+      const lowerSeries = bb.series.find((s) => s.key === 'bb_lower');
+      if (!upperSeries || !lowerSeries) {
+        bollingerFillPrimitiveRef.current?.setData([], themeRef.current);
+        return;
+      }
+      const fillPoints: BollingerFillPoint[] = [];
+      const count = Math.min(upperSeries.data.length, lowerSeries.data.length);
+      for (let i = 0; i < count; i++) {
+        const u = upperSeries.data[i]?.value;
+        const l = lowerSeries.data[i]?.value;
+        if (
+          u !== null &&
+          u !== undefined &&
+          l !== null &&
+          l !== undefined &&
+          Number.isFinite(u) &&
+          Number.isFinite(l)
+        ) {
+          fillPoints.push({ index: i, upper: u, lower: l });
+        }
+      }
+      bollingerFillPrimitiveRef.current?.setData(fillPoints, themeRef.current);
+    };
+
     const results = activeIndicatorRequests.length > 0 ? (indicatorComputeResult?.results ?? []) : [];
     if (results.length === 0 || bars.length === 0) {
+      syncBollingerFill([]);
       for (const tracker of indicatorSeriesRef.current) {
         try {
           chart.removeSeries(tracker.series);
@@ -1091,6 +1134,7 @@ export function ChartWorkspace({
 
       indicatorSeriesRef.current = updatedTrackers;
       markersApi?.setMarkers(allMarkers);
+      syncBollingerFill(results);
 
       const latestIndicators = updatedTrackers
         .filter((t) => t.latestValue !== null && Number.isFinite(t.latestValue))
@@ -1256,6 +1300,7 @@ export function ChartWorkspace({
 
     indicatorSeriesRef.current = trackers;
     lastIndicatorLayoutRef.current = layoutSignature;
+    syncBollingerFill(results);
 
     // 同步將最新一期各指標讀數更新至左上角圖例
     const latestIndicators = trackers

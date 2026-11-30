@@ -34,6 +34,14 @@ const BUILTIN_FALLBACK_INDICATORS: IndicatorMetadata[] = [
     default_params: { p1: 12, p2: 26 },
   },
   {
+    id: 'bollinger',
+    name: 'Bollinger Bands 布林帶',
+    description: '於主圖顯示中軌均線與上下標準差通道，辨識波動收斂與突破',
+    category: 'builtin',
+    overlay: true,
+    default_params: { length: 20, std_dev: 2.0 },
+  },
+  {
     id: 'supertrend',
     name: 'Supertrend 超級趨勢',
     description: '結合 ATR 波動度判斷多空趨勢切換與進出訊號',
@@ -83,8 +91,8 @@ const PARAM_LABELS_ZH: Record<string, string> = {
   long_period: '長均線',
   fast_period: '快線',
   slow_period: '慢線',
-  length: '長度',
-  std_dev: '標準差',
+  length: '週期長度',
+  std_dev: '標準差倍數',
   atrPeriod1: '線1 ATR週期',
   factor1: '線1 乘數',
   atrPeriod2: '線2 ATR週期',
@@ -98,14 +106,15 @@ function getParamLabel(key: string): string {
 }
 
 function getParamStep(key: string): number {
-  if (key.startsWith('factor')) return 0.1;
-  if (key === 'multiplier' || key === 'std_dev') return 0.5;
+  if (key.startsWith('factor') || key === 'std_dev') return 0.1;
+  if (key === 'multiplier') return 0.5;
   return 1;
 }
 
 function getParamMin(key: string): number {
-  if (key.startsWith('factor')) return 0.1;
-  if (key === 'multiplier' || key === 'std_dev') return 0.5;
+  if (key.startsWith('factor') || key === 'std_dev') return 0.1;
+  if (key === 'multiplier') return 0.5;
+  if (key === 'length') return 2;
   return 1;
 }
 
