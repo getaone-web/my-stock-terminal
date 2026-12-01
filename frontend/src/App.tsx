@@ -18,6 +18,7 @@ import { TopBar } from './components/TopBar';
 import { WatchlistSidebar } from './components/WatchlistSidebar';
 import { useAppStore } from './store/useAppStore';
 import type {
+  HoldingPosition,
   MarketType,
   QuoteItem,
   QuotesResponse,
@@ -364,6 +365,68 @@ export default function App() {
     [persistWatchlist]
   );
 
+  const handleSaveHolding = useCallback(
+    (
+      symbol: string,
+      payload: { shares: number; avg_cost: number; input_unit?: 'lots' | 'shares'; note?: string }
+    ) => {
+      const norm = symbol.trim().toUpperCase();
+      if (!norm || payload.shares <= 0 || payload.avg_cost <= 0) return;
+      const nowIso = new Date().toISOString();
+      void persistWatchlist(
+        (prev) => {
+          const nextHoldings = { ...(prev.holdings ?? {}) };
+          nextHoldings[norm] = {
+            symbol: norm,
+            shares: Number(payload.shares.toFixed(4)),
+            avg_cost: Number(payload.avg_cost.toFixed(4)),
+            input_unit: payload.input_unit,
+            note: payload.note?.trim() || undefined,
+            updated_at: nowIso,
+          };
+          const nextDeletedHoldings = { ...(prev.deleted_holdings ?? {}) };
+          delete nextDeletedHoldings[norm];
+          return {
+            ...prev,
+            holdings: nextHoldings,
+            deleted_holdings: nextDeletedHoldings,
+          };
+        },
+        {
+          successToast: `已更新 ${norm} 庫存設定`,
+        }
+      );
+    },
+    [persistWatchlist]
+  );
+
+  const handleRemoveHolding = useCallback(
+    (symbol: string) => {
+      const norm = symbol.trim().toUpperCase();
+      if (!norm) return;
+      const nowIso = new Date().toISOString();
+      void persistWatchlist(
+        (prev) => {
+          const nextHoldings = { ...(prev.holdings ?? {}) };
+          delete nextHoldings[norm];
+          const nextDeletedHoldings = {
+            ...(prev.deleted_holdings ?? {}),
+            [norm]: nowIso,
+          };
+          return {
+            ...prev,
+            holdings: nextHoldings,
+            deleted_holdings: nextDeletedHoldings,
+          };
+        },
+        {
+          successToast: `已清除 ${norm} 庫存紀錄`,
+        }
+      );
+    },
+    [persistWatchlist]
+  );
+
   const handleSyncNow = useCallback(async () => {
     setIsSyncBusy(true);
     try {
@@ -515,6 +578,9 @@ export default function App() {
   const selectedSymbolName: string =
     selectedQuote?.name || selectedItem?.name || selectedSymbol;
 
+  const selectedHolding: HoldingPosition | null =
+    watchlistState?.holdings?.[selectedSymbol] ?? null;
+
   const handleOpenConflictModal = useCallback(() => {
     const conflicts = useAppStore.getState().syncStatus?.pending_conflicts ?? [];
     if (conflicts.length > 0) {
@@ -573,15 +639,20 @@ export default function App() {
             market={selectedMarket}
             symbolName={selectedSymbolName}
             quote={selectedQuote}
+            holding={selectedHolding}
             onDrawingsSyncConflict={handleDrawingsSyncConflict}
           />
         </main>
 
-        {/* 右欄：基本面與財經新聞資訊面板（340px，可收合） */}
+        {/* 右欄：基本面、財經新聞與庫存管理面板（340px，可收合） */}
         <RightInfoPanel
           symbol={selectedSymbol}
           market={selectedMarket}
           quote={selectedQuote}
+          quotes={quotesResponse?.quotes}
+          onSaveHolding={handleSaveHolding}
+          onRemoveHolding={handleRemoveHolding}
+          onPersistPreferences={handlePersistPreferences}
         />
       </div>
 

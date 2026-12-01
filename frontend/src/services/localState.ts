@@ -1,6 +1,7 @@
 import type {
   DrawingObject,
   DrawingsSaveResponse,
+  HoldingPosition,
   SavedIndicatorConfig,
   SymbolDrawingsState,
   WatchlistItem,
@@ -39,6 +40,8 @@ function createDefaultWatchlist(): WatchlistState {
       { symbol: 'AAPL', name: 'Apple', market: 'US', added_at: now, sort_order: 5 },
     ],
     deleted_symbols: {},
+    holdings: {},
+    deleted_holdings: {},
     preferences: {
       theme: 'dark',
       color_mode: 'by_market',
@@ -47,6 +50,7 @@ function createDefaultWatchlist(): WatchlistState {
       right_panel_open: true,
       watchlist_group_by_market: true,
       watchlist_market_order: 'TW_FIRST',
+      show_cost_line: true,
     },
   };
 }
@@ -272,6 +276,33 @@ export function mergeFullWatchlistPayloads(
     .map((item, idx) => ({ ...item, sort_order: idx }));
 
   const localIsNewer = (local.updated_at || '') >= (remote.updated_at || '');
+  const mergedDeletedHoldings: Record<string, string> = { ...(remote.deleted_holdings ?? {}) };
+  for (const [sym, ts] of Object.entries(local.deleted_holdings ?? {})) {
+    if (!mergedDeletedHoldings[sym] || ts > mergedDeletedHoldings[sym]) {
+      mergedDeletedHoldings[sym] = ts;
+    }
+  }
+
+  const mergedHoldings: Record<string, HoldingPosition> = {};
+  const holdingSyms = new Set([
+    ...Object.keys(remote.holdings ?? {}),
+    ...Object.keys(local.holdings ?? {}),
+  ]);
+  for (const sym of holdingSyms) {
+    const lHold = local.holdings?.[sym];
+    const rHold = remote.holdings?.[sym];
+    const delTs = mergedDeletedHoldings[sym];
+    const candidate =
+      lHold && rHold
+        ? (lHold.updated_at || '') >= (rHold.updated_at || '')
+          ? lHold
+          : rHold
+        : lHold ?? rHold;
+    if (!candidate || candidate.shares <= 0) continue;
+    if (delTs && delTs >= (candidate.updated_at || '')) continue;
+    mergedHoldings[sym] = candidate;
+  }
+
   const mergedDrawings: Record<string, SymbolDrawingsState> = {};
   const allSymbols = new Set([
     ...Object.keys(remote.drawings_by_symbol ?? {}),
@@ -293,6 +324,8 @@ export function mergeFullWatchlistPayloads(
     device_id: getDeviceId(),
     items,
     deleted_symbols: mergedDeleted,
+    holdings: mergedHoldings,
+    deleted_holdings: mergedDeletedHoldings,
     preferences: localIsNewer ? local.preferences : remote.preferences,
     indicators: localIsNewer
       ? (local.indicators ?? remote.indicators)

@@ -33,6 +33,10 @@ import {
   getChangeColorClasses,
 } from '../utils/formatters';
 import {
+  computeHoldingMetrics,
+  formatHoldingQuantity,
+} from '../utils/holdingsCalc';
+import {
   moveWatchlistItem,
   organizeByChangePercent,
   organizeByMarket,
@@ -53,8 +57,9 @@ export interface WatchlistSidebarProps {
   ) => void;
 }
 
-const MARKET_FILTER_OPTIONS: { value: 'ALL' | MarketType; label: string }[] = [
+const MARKET_FILTER_OPTIONS: { value: 'ALL' | 'HOLDINGS' | MarketType; label: string }[] = [
   { value: 'ALL', label: '全部' },
+  { value: 'HOLDINGS', label: '庫存' },
   { value: 'TW', label: '台股' },
   { value: 'US', label: '美股' },
 ];
@@ -163,20 +168,27 @@ export function WatchlistSidebar({
     [items]
   );
 
-  // 彙整需要輪詢的代碼（含目前選中標的，確保 TopBar 報價同步）
+  const holdingsMap = useMemo(() => watchlistState?.holdings ?? {}, [watchlistState]);
+
+  // 彙整需要輪詢的代碼（含目前選中標的與所有庫存股，確保 TopBar 與總損益同步）
   const symbolsToPoll = useMemo(() => {
     const set = new Set<string>(items.map((i) => i.symbol));
+    for (const hSym of Object.keys(holdingsMap)) {
+      if ((holdingsMap[hSym]?.shares ?? 0) > 0) {
+        set.add(hSym);
+      }
+    }
     if (selectedSymbol) {
       set.add(selectedSymbol);
     }
     return Array.from(set).sort();
-  }, [items, selectedSymbol]);
+  }, [items, holdingsMap, selectedSymbol]);
 
   const pollingIntervalSec =
     watchlistState?.preferences.polling_interval_sec ?? 10;
   const effectivePollingSec = Math.max(5, Math.min(pollingIntervalSec, 10));
 
-  // 盤中智慧自動輪詢：依市場開盤狀態每 10 秒自動同步即時報價
+  // 盤中智慧自動輪詢：正常盤每 10 秒同步，美股盤前／盤後每 15 秒同步
   const quotesQuery = useQuery({
     queryKey: ['quotes', symbolsToPoll.join(',')],
     queryFn: () => apiClient.getQuotes(symbolsToPoll),
@@ -184,10 +196,13 @@ export function WatchlistSidebar({
     staleTime: 6_000,
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (!data?.any_market_open) {
-        return false;
+      if (data?.any_market_open) {
+        return effectivePollingSec * 1000;
       }
-      return effectivePollingSec * 1000;
+      if (data?.us_extended_open) {
+        return 15_000;
+      }
+      return false;
     },
     refetchIntervalInBackground: false,
     retry: 1,
@@ -207,18 +222,23 @@ export function WatchlistSidebar({
 
   const filteredItems = useMemo(() => {
     if (marketFilter === 'ALL') return items;
+    if (marketFilter === 'HOLDINGS') {
+      return items.filter((item) => (holdingsMap[item.symbol]?.shares ?? 0) > 0);
+    }
     return items.filter((item) => item.market === marketFilter);
-  }, [items, marketFilter]);
+  }, [items, marketFilter, holdingsMap]);
 
   const counts = useMemo(() => {
     let tw = 0;
     let us = 0;
+    let holdings = 0;
     for (const item of items) {
       if (item.market === 'TW') tw += 1;
       else us += 1;
+      if ((holdingsMap[item.symbol]?.shares ?? 0) > 0) holdings += 1;
     }
-    return { ALL: items.length, TW: tw, US: us };
-  }, [items]);
+    return { ALL: items.length, HOLDINGS: holdings, TW: tw, US: us };
+  }, [items, holdingsMap]);
 
   const handleSelectSearchResult = (result: SearchResultItem) => {
     if (existingSymbolSet.has(result.symbol)) {
@@ -258,7 +278,9 @@ export function WatchlistSidebar({
   };
 
   const anyMarketOpen = quotesQuery.data?.any_market_open ?? false;
-  const shouldGroupByMarket = marketFilter === 'ALL' && watchlistGroupByMarket;
+  const usExtendedOpen = quotesQuery.data?.us_extended_open ?? false;
+  const shouldGroupByMarket =
+    (marketFilter === 'ALL' || marketFilter === 'HOLDINGS') && watchlistGroupByMarket;
 
   const groupedSections = useMemo(() => {
     if (!shouldGroupByMarket) return [];
@@ -543,6 +565,15 @@ export function WatchlistSidebar({
                           {pctText}
                         </span>
                       </div>
+                      {!quote?.market_open &&
+                        quote?.extended_session &&
+                        quote.extended_price !== null &&
+                        quote.extended_price !== undefined && (
+                          <div className="font-num truncate text-[9.5px] font-medium text-amber-700 dark:text-amber-300">
+                            {quote.extended_session === 'PRE_MKT' ? '前' : '後'}{' '}
+                            {formatPrice(quote.extended_price, item.market, quote.currency)}
+                          </div>
+                        )}
                     </button>
                   </li>
                 );
@@ -683,39 +714,59 @@ export function WatchlistSidebar({
         )}
       </div>
 
-      {/* 市場篩選標籤 + 手動重新整理與輪詢狀態 */}
+      {/* 市場篩選標籤（獨立一列 4 等寬）+ 輪詢狀態與整理操作列 */}
       <div className="border-b border-[#E2E8F0] px-3 py-2.5 dark:border-[#263142]">
-        <div className="flex items-center justify-between gap-2">
-          <div
-            className="flex items-center gap-1 rounded-lg bg-[#F1F5F9] p-0.5 dark:bg-[#0B1120]"
-            role="tablist"
-            aria-label="自選股市場篩選"
-          >
-            {MARKET_FILTER_OPTIONS.map((opt) => {
-              const active = marketFilter === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setMarketFilter(opt.value)}
-                  className={`flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
-                    active
-                      ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                      : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
-                  }`}
-                >
-                  <span>{opt.label}</span>
-                  <span className="font-num text-[10px] opacity-70">
-                    {counts[opt.value]}
-                  </span>
-                </button>
-              );
-            })}
+        <div
+          className="grid grid-cols-4 gap-1 rounded-lg bg-[#F1F5F9] p-0.5 dark:bg-[#0B1120]"
+          role="tablist"
+          aria-label="自選股市場與庫存篩選"
+        >
+          {MARKET_FILTER_OPTIONS.map((opt) => {
+            const active = marketFilter === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMarketFilter(opt.value)}
+                className={`flex cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                  active
+                    ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
+                    : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
+                }`}
+              >
+                <span>{opt.label}</span>
+                <span className="font-num text-[10px] opacity-70">
+                  {counts[opt.value]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-2 flex items-center justify-between gap-2">
+          {/* 智慧輪詢狀態小字 */}
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                anyMarketOpen
+                  ? 'animate-pulse bg-emerald-500'
+                  : usExtendedOpen
+                    ? 'animate-pulse bg-amber-500'
+                    : 'bg-[#94A3B8]'
+              }`}
+            />
+            <span className="truncate">
+              {anyMarketOpen
+                ? `每 ${effectivePollingSec} 秒即時同步`
+                : usExtendedOpen
+                  ? '美股盤前／盤後每 15 秒同步'
+                  : '目前休市，已暫停輪詢'}
+            </span>
           </div>
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-0.5">
             {/* 整理選單按鈕與下拉面板 */}
             <div ref={organizeRef} className="relative">
               <button
@@ -846,27 +897,6 @@ export function WatchlistSidebar({
             </button>
           </div>
         </div>
-
-        {/* 智慧輪詢狀態小字 */}
-        <div className="mt-2 flex items-center justify-between text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                anyMarketOpen ? 'animate-pulse bg-emerald-500' : 'bg-[#94A3B8]'
-              }`}
-            />
-            <span>
-              {anyMarketOpen
-                ? `每 ${effectivePollingSec} 秒即時同步`
-                : '目前休市，已暫停輪詢省額度'}
-            </span>
-          </span>
-          {quotesQuery.data?.server_time && (
-            <span className="font-num text-[10px] opacity-80">
-              {formatRelativeTime(quotesQuery.data.server_time)}
-            </span>
-          )}
-        </div>
       </div>
 
       {/* 手動調整順序提示列 */}
@@ -901,10 +931,14 @@ export function WatchlistSidebar({
             <p className="text-xs font-medium text-[#0F172A] dark:text-[#F8FAFC]">
               {marketFilter === 'ALL'
                 ? '自選股清單目前為空'
-                : `目前沒有${marketFilter === 'TW' ? '台股' : '美股'}自選標的`}
+                : marketFilter === 'HOLDINGS'
+                  ? '目前尚未設定任何庫存股'
+                  : `目前沒有${marketFilter === 'TW' ? '台股' : '美股'}自選標的`}
             </p>
             <p className="mt-1 text-[11px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-              使用上方搜尋框輸入代碼或中文名稱即可立即加入追蹤。
+              {marketFilter === 'HOLDINGS'
+                ? '請於右側「庫存」分頁輸入買進均價與持有股數，即可開始追蹤未實現損益。'
+                : '使用上方搜尋框輸入代碼或中文名稱即可立即加入追蹤。'}
             </p>
           </div>
         ) : (() => {
@@ -1011,10 +1045,73 @@ export function WatchlistSidebar({
                         >
                           {item.market === 'TW' ? '台' : '美'}
                         </span>
+                        {(holdingsMap[item.symbol]?.shares ?? 0) > 0 && (
+                          <span
+                            title="庫存持股標的"
+                            className="shrink-0 rounded bg-amber-500/15 px-1 py-[1px] text-[9px] font-semibold text-amber-700 dark:bg-amber-400/20 dark:text-amber-300"
+                          >
+                            持
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 truncate text-[11px] text-[#475569] dark:text-[#94A3B8]">
                         {quote?.name || item.name}
                       </div>
+                      {(() => {
+                        const hold = holdingsMap[item.symbol];
+                        const hasHold = Boolean(hold && hold.shares > 0);
+                        const hasExt =
+                          !quote?.market_open &&
+                          Boolean(
+                            quote?.extended_session &&
+                              quote.extended_price !== null &&
+                              quote.extended_price !== undefined
+                          );
+                        if (!hasHold && !hasExt) return null;
+
+                        const holdMetrics = hasHold
+                          ? computeHoldingMetrics(hold, quote?.price ?? null)
+                          : null;
+                        const holdRoiColors = getChangeColorClasses(
+                          holdMetrics?.roiPercent ?? null,
+                          redUp
+                        );
+                        const extColors = getChangeColorClasses(
+                          quote?.extended_change_percent ?? quote?.extended_change,
+                          redUp
+                        );
+
+                        return (
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                            {hasExt && quote?.extended_price != null && (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1 py-[0.5px] dark:bg-amber-500/15">
+                                <span className="font-semibold text-amber-700 dark:text-amber-300">
+                                  {quote.extended_session === 'PRE_MKT' ? '盤前' : '盤後'}
+                                </span>
+                                <span className="font-num font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                                  {formatPrice(quote.extended_price, item.market, quote.currency)}
+                                </span>
+                                <span className={`font-num font-semibold ${extColors.text}`}>
+                                  {formatPercent(quote.extended_change_percent)}
+                                </span>
+                              </span>
+                            )}
+                            {hasHold && hold && (
+                              <span className="inline-flex items-center gap-1 text-[#475569] dark:text-[#94A3B8]">
+                                <span className="font-num">
+                                  {formatHoldingQuantity(hold.shares, item.market)}
+                                </span>
+                                {holdMetrics?.roiPercent !== null &&
+                                  holdMetrics?.roiPercent !== undefined && (
+                                    <span className={`font-num font-semibold ${holdRoiColors.text}`}>
+                                      {formatPercent(holdMetrics.roiPercent)}
+                                    </span>
+                                  )}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 

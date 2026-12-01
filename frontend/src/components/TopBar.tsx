@@ -237,6 +237,15 @@ export function TopBar({
 
   const redUp = isRedUp(market);
   const changeColors = getChangeColorClasses(quote?.change ?? quote?.change_percent, redUp);
+  const extChangeColors = getChangeColorClasses(
+    quote?.extended_change_percent ?? quote?.extended_change,
+    redUp
+  );
+  const isUsExtended =
+    !quote?.market_open &&
+    Boolean(quote?.extended_session && quote?.extended_price !== null && quote?.extended_price !== undefined);
+  const isExtendedStatusLabel =
+    quote?.market_status_label === '美股盤前' || quote?.market_status_label === '美股盤後';
   const activeColorOption =
     COLOR_MODE_OPTIONS.find((opt) => opt.value === colorMode) ?? COLOR_MODE_OPTIONS[0];
 
@@ -381,6 +390,29 @@ export function TopBar({
                   {formatPercent(quote?.change_percent)}
                 </span>
               </div>
+
+              {isUsExtended && quote?.extended_price !== undefined && quote?.extended_price !== null && (
+                <div
+                  title={`${quote.extended_session === 'PRE_MKT' ? '盤前' : '盤後'}成交 ${formatPrice(
+                    quote.extended_price,
+                    market,
+                    quote.currency
+                  )}（${formatSignedChange(quote.extended_change, market)} / ${formatPercent(
+                    quote.extended_change_percent
+                  )}）${quote.extended_time ? `｜${quote.extended_time}` : ''}`}
+                  className="hidden items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/8 px-2 py-0.5 text-[11px] xl:inline-flex dark:border-amber-400/30 dark:bg-amber-500/12"
+                >
+                  <span className="font-semibold text-amber-700 dark:text-amber-300">
+                    {quote.extended_session === 'PRE_MKT' ? '盤前' : '盤後'}
+                  </span>
+                  <span className="font-num font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                    {formatPrice(quote.extended_price, market, quote.currency)}
+                  </span>
+                  <span className={`font-num font-semibold ${extChangeColors.text}`}>
+                    {formatPercent(quote.extended_change_percent)}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -390,14 +422,18 @@ export function TopBar({
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                 quote?.market_open
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400'
-                  : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#94A3B8]'
+                  : isExtendedStatusLabel
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:bg-amber-500/12 dark:text-amber-300'
+                    : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#94A3B8]'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   quote?.market_open
                     ? 'animate-pulse bg-emerald-500'
-                    : 'bg-[#94A3B8]'
+                    : isExtendedStatusLabel
+                      ? 'animate-pulse bg-amber-500'
+                      : 'bg-[#94A3B8]'
                 }`}
               />
               <span>

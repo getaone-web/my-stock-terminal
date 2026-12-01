@@ -2,7 +2,7 @@
  * 前端 localStorage TTL 快取管理（支援 stale 過期降級與配額自動清理）
  */
 
-const CACHE_PREFIX = 'sp_cache_v3:';
+const CACHE_PREFIX = 'sp_cache_v4:';
 
 interface CacheEnvelope<T> {
   payload: T;

@@ -1,4 +1,5 @@
 export type MarketType = 'TW' | 'US';
+export type ExtendedSessionType = 'PRE_MKT' | 'POST_MKT';
 export type TimeframeType = '1d' | '1wk' | '1mo';
 export type DrawingType = 'trendline' | 'fibonacci' | 'frvp';
 export type DrawingToolMode = 'select' | DrawingType;
@@ -38,6 +39,11 @@ export interface QuoteItem {
   high?: number | null;
   low?: number | null;
   trade_date?: string | null;
+  extended_session?: ExtendedSessionType | null;
+  extended_price?: number | null;
+  extended_change?: number | null;
+  extended_change_percent?: number | null;
+  extended_time?: string | null;
   currency: string;
   market_open: boolean;
   market_status_label: string;
@@ -51,6 +57,7 @@ export interface QuotesResponse {
   quotes: QuoteItem[];
   tw_market_open: boolean;
   us_market_open: boolean;
+  us_extended_open?: boolean;
   any_market_open: boolean;
   server_time: string;
 }
@@ -207,6 +214,16 @@ export interface UserPreferences {
   watchlist_group_by_market?: boolean;
   watchlist_market_order?: 'TW_FIRST' | 'US_FIRST';
   proxy_worker_url?: string;
+  show_cost_line?: boolean;
+}
+
+export interface HoldingPosition {
+  symbol: string;
+  shares: number;
+  avg_cost: number;
+  input_unit?: 'lots' | 'shares';
+  note?: string;
+  updated_at: string;
 }
 
 export interface SavedIndicatorConfig {
@@ -222,6 +239,8 @@ export interface WatchlistState {
   items: WatchlistItem[];
   deleted_symbols: Record<string, string>;
   preferences: UserPreferences;
+  holdings?: Record<string, HoldingPosition>;
+  deleted_holdings?: Record<string, string>;
   indicators?: Record<string, SavedIndicatorConfig>;
   drawings_by_symbol?: Record<string, SymbolDrawingsState>;
 }

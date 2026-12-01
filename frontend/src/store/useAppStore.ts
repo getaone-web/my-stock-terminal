@@ -26,15 +26,16 @@ interface AppStore {
   colorMode: ColorModeType;
   leftPanelCompact: boolean;
   rightPanelOpen: boolean;
-  activeRightTab: 'fundamentals' | 'news';
+  activeRightTab: 'fundamentals' | 'news' | 'holdings';
   watchlistGroupByMarket: boolean;
   watchlistMarketOrder: 'TW_FIRST' | 'US_FIRST';
   proxyWorkerUrl: string;
+  showCostLine: boolean;
 
   // 自選股與目前選中標的
   watchlistState: WatchlistState | null;
   selectedSymbol: string;
-  marketFilter: 'ALL' | MarketType;
+  marketFilter: 'ALL' | MarketType | 'HOLDINGS';
 
   // 圖表週期、指標與繪圖工具
   timeframe: TimeframeType;
@@ -56,14 +57,15 @@ interface AppStore {
   toggleLeftPanelCompact: () => void;
   setRightPanelOpen: (open: boolean) => void;
   toggleRightPanel: () => void;
-  setActiveRightTab: (tab: 'fundamentals' | 'news') => void;
+  setActiveRightTab: (tab: 'fundamentals' | 'news' | 'holdings') => void;
   setWatchlistGroupByMarket: (grouped: boolean) => void;
   setWatchlistMarketOrder: (order: 'TW_FIRST' | 'US_FIRST') => void;
   setProxyWorkerUrl: (url: string) => void;
+  setShowCostLine: (show: boolean) => void;
 
   setWatchlistState: (state: WatchlistState) => void;
   setSelectedSymbol: (symbol: string) => void;
-  setMarketFilter: (filter: 'ALL' | MarketType) => void;
+  setMarketFilter: (filter: 'ALL' | MarketType | 'HOLDINGS') => void;
 
   setTimeframe: (tf: TimeframeType) => void;
   setVrvpEnabled: (enabled: boolean) => void;
@@ -100,6 +102,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   watchlistGroupByMarket: true,
   watchlistMarketOrder: 'TW_FIRST',
   proxyWorkerUrl: getStoredWorkerUrl(),
+  showCostLine: true,
 
   watchlistState: null,
   selectedSymbol: '2330.TW',
@@ -137,6 +140,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const normalized = saveStoredWorkerUrl(rawUrl);
     set({ proxyWorkerUrl: normalized });
   },
+  setShowCostLine: (showCostLine) => set({ showCostLine }),
 
   setWatchlistState: (watchlistState) => {
     const prefs = watchlistState.preferences;
@@ -159,6 +163,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         rightPanelOpen: prefs?.right_panel_open ?? s.rightPanelOpen,
         watchlistGroupByMarket: prefs?.watchlist_group_by_market ?? s.watchlistGroupByMarket,
         watchlistMarketOrder: prefs?.watchlist_market_order ?? s.watchlistMarketOrder,
+        showCostLine: prefs?.show_cost_line ?? s.showCostLine,
         proxyWorkerUrl:
           prefs?.proxy_worker_url !== undefined
             ? saveStoredWorkerUrl(prefs.proxy_worker_url)

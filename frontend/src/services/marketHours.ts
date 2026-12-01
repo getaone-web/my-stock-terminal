@@ -1,4 +1,4 @@
-import type { MarketType } from '../types/market';
+import type { ExtendedSessionType, MarketType } from '../types/market';
 
 export function detectMarket(symbol: string): MarketType {
   const upper = symbol.trim().toUpperCase();
@@ -51,12 +51,29 @@ export function isMarketOpen(market: MarketType, now = new Date()): boolean {
   return minutes >= 9 * 60 + 30 && minutes <= 16 * 60 + 5;
 }
 
+/** 判斷目前是否處於美股盤前（04:00~09:30 NY）或盤後（16:05~20:00 NY）交易時段 */
+export function getUsExtendedSession(now = new Date()): ExtendedSessionType | null {
+  const { weekday, minutes } = getZonedClock('America/New_York', now);
+  if (weekday === 'Sat' || weekday === 'Sun') return null;
+  if (minutes >= 4 * 60 && minutes < 9 * 60 + 30) {
+    return 'PRE_MKT';
+  }
+  if (minutes > 16 * 60 + 5 && minutes <= 20 * 60) {
+    return 'POST_MKT';
+  }
+  return null;
+}
+
 export function getMarketStatusLabel(market: MarketType, now = new Date()): string {
   const open = isMarketOpen(market, now);
   if (market === 'TW') {
     return open ? '台股盤中' : '台股休市中';
   }
-  return open ? '美股盤中' : '美股休市中';
+  if (open) return '美股盤中';
+  const ext = getUsExtendedSession(now);
+  if (ext === 'PRE_MKT') return '美股盤前';
+  if (ext === 'POST_MKT') return '美股盤後';
+  return '美股休市中';
 }
 
 export function getMarketTodayDateStr(market: MarketType, now = new Date()): string {

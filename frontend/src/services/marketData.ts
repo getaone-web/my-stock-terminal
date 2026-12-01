@@ -1,4 +1,5 @@
 import type {
+  ExtendedSessionType,
   FundamentalData,
   MarketType,
   NewsItem,
@@ -15,6 +16,7 @@ import {
   detectMarket,
   getMarketStatusLabel,
   getMarketTodayDateStr,
+  getUsExtendedSession,
   isMarketOpen,
   isMarketPostOpenSameDay,
   stripTwSuffix,
@@ -24,6 +26,7 @@ import { getStoredWorkerUrl } from './workerConfig';
 
 const TTL_QUOTE_OPEN_TW = 8;
 const TTL_QUOTE_OPEN_US = 8;
+const TTL_QUOTE_EXTENDED_US = 12;
 const TTL_QUOTE_CLOSED = 900;
 const TTL_LIVE_BAR_OPEN = 8;
 const TTL_LIVE_BAR_POST_CLOSE = 300;
@@ -337,20 +340,75 @@ export function parseCnbcQuoteRow(
   const last = parseFormattedNumber(row.last);
   if (last === null || last <= 0) return null;
 
-  const prevClose = parseFormattedNumber(row.previous_day_closing);
+  const prevCloseRaw = parseFormattedNumber(row.previous_day_closing);
   const openPx = parseFormattedNumber(row.open);
   const highPx = parseFormattedNumber(row.high);
   const lowPx = parseFormattedNumber(row.low);
   const volume = parseFormattedNumber(row.volume);
+  const curStatus = String(row.curmktstatus || '').toUpperCase();
+  const rawChange = parseFormattedNumber(row.change);
+  const rawChangePct = parseFormattedNumber(row.change_pct);
 
+  // 非正常盤時段（如盤前/盤後），CNBC 會把 previous_day_closing 重設為昨日收盤 last，但 change/change_pct 仍保留昨日收盤漲跌
+  let prevClose = prevCloseRaw;
   let change: number | null = null;
   let changePct: number | null = null;
-  if (prevClose !== null && prevClose > 0) {
-    change = Number((last - prevClose).toFixed(4));
-    changePct = Number(((change / prevClose) * 100).toFixed(2));
-  } else {
-    change = parseFormattedNumber(row.change);
-    changePct = parseFormattedNumber(row.change_pct);
+  if (
+    prevCloseRaw !== null &&
+    prevCloseRaw > 0 &&
+    (curStatus === 'REG_MKT' || Math.abs(last - prevCloseRaw) > 1e-6)
+  ) {
+    change = Number((last - prevCloseRaw).toFixed(4));
+    changePct = Number(((change / prevCloseRaw) * 100).toFixed(2));
+  } else if (rawChange !== null) {
+    change = Number(rawChange.toFixed(4));
+    const derivedPrev = last - rawChange;
+    if (derivedPrev > 0) {
+      prevClose = derivedPrev;
+      changePct =
+        rawChangePct !== null
+          ? Number(rawChangePct.toFixed(2))
+          : Number(((rawChange / derivedPrev) * 100).toFixed(2));
+    } else if (rawChangePct !== null) {
+      changePct = Number(rawChangePct.toFixed(2));
+    }
+  } else if (prevCloseRaw !== null && prevCloseRaw > 0) {
+    change = Number((last - prevCloseRaw).toFixed(4));
+    changePct = Number(((change / prevCloseRaw) * 100).toFixed(2));
+  }
+
+  // 解析美股盤前／盤後延伸交易數據（僅於非正常交易時段附加，不汙染正常日 K 線）
+  let extendedSession: ExtendedSessionType | null = null;
+  let extendedPrice: number | null = null;
+  let extendedChange: number | null = null;
+  let extendedChangePct: number | null = null;
+  let extendedTime: string | null = null;
+
+  if (market === 'US' && !open && row.ExtendedMktQuote && typeof row.ExtendedMktQuote === 'object') {
+    const ext = row.ExtendedMktQuote as Record<string, unknown>;
+    const extLast = parseFormattedNumber(ext.last);
+    const extTypeRaw = String(ext.type || curStatus || '').toUpperCase();
+    if (
+      extLast !== null &&
+      extLast > 0 &&
+      (extTypeRaw === 'PRE_MKT' || extTypeRaw === 'POST_MKT')
+    ) {
+      extendedSession = extTypeRaw as ExtendedSessionType;
+      extendedPrice = Number(extLast.toFixed(4));
+      const extChgRaw = parseFormattedNumber(ext.change);
+      const extPctRaw = parseFormattedNumber(ext.change_pct);
+      extendedChange =
+        extChgRaw !== null
+          ? Number(extChgRaw.toFixed(4))
+          : Number((extLast - last).toFixed(4));
+      extendedChangePct =
+        extPctRaw !== null
+          ? Number(extPctRaw.toFixed(2))
+          : last > 0
+            ? Number(((extendedChange / last) * 100).toFixed(2))
+            : null;
+      extendedTime = typeof ext.last_timedate === 'string' ? ext.last_timedate : null;
+    }
   }
 
   const rawLastTime = typeof row.last_time === 'string' ? row.last_time.slice(0, 10) : '';
@@ -378,6 +436,11 @@ export function parseCnbcQuoteRow(
     high: highPx !== null && highPx > 0 ? Number(highPx.toFixed(4)) : null,
     low: lowPx !== null && lowPx > 0 ? Number(lowPx.toFixed(4)) : null,
     trade_date: tradeDate,
+    extended_session: extendedSession,
+    extended_price: extendedPrice,
+    extended_change: extendedChange,
+    extended_change_percent: extendedChangePct,
+    extended_time: extendedTime,
     currency,
     market_open: open,
     market_status_label: getMarketStatusLabel(market),
@@ -423,7 +486,7 @@ async function fetchCnbcBatchQuotes(
 
   const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
     cnbcList.join('|')
-  )}&requestMethod=itv&noform=1&partnerId=2&fund=0&exthrs=0&output=json`;
+  )}&requestMethod=itv&noform=1&partnerId=2&fund=0&exthrs=1&output=json`;
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(new Error('CNBC 報價逾時')), 4500);
@@ -447,11 +510,18 @@ async function fetchCnbcBatchQuotes(
       const parsed = parseCnbcQuoteRow(row, target.orig, target.market, open);
       if (!parsed) continue;
 
+      const isUsExtended =
+        target.market === 'US' &&
+        !open &&
+        (getUsExtendedSession() !== null || Boolean(parsed.quote.extended_session));
+
       const quoteTtl = open
         ? target.market === 'TW'
           ? TTL_QUOTE_OPEN_TW
           : TTL_QUOTE_OPEN_US
-        : TTL_QUOTE_CLOSED;
+        : isUsExtended
+          ? TTL_QUOTE_EXTENDED_US
+          : TTL_QUOTE_CLOSED;
       setLocalCache(`quote:${target.orig}`, parsed.quote, quoteTtl);
       if (parsed.liveBar) {
         setLocalCache(
@@ -999,6 +1069,7 @@ export async function getQuotesPure(symbols: string[]): Promise<QuotesResponse> 
 
   const twOpen = isMarketOpen('TW');
   const usOpen = isMarketOpen('US');
+  const usExtendedOpen = !usOpen && getUsExtendedSession() !== null;
   const twShouldUseDirect = twOpen || isMarketPostOpenSameDay('TW');
   const hasWorker = Boolean(getStoredWorkerUrl());
 
@@ -1047,6 +1118,7 @@ export async function getQuotesPure(symbols: string[]): Promise<QuotesResponse> 
     quotes,
     tw_market_open: twOpen,
     us_market_open: usOpen,
+    us_extended_open: usExtendedOpen,
     any_market_open: twOpen || usOpen,
     server_time: new Date().toISOString(),
   };

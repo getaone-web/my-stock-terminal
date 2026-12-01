@@ -15,6 +15,7 @@ import type {
   CandlestickData,
   HistogramData,
   IChartApi,
+  IPriceLine,
   ISeriesApi,
   ISeriesMarkersPluginApi,
   LineData,
@@ -32,6 +33,7 @@ import type {
   DrawingObject,
   DrawingPoint,
   DrawingToolMode,
+  HoldingPosition,
   IndicatorRequestItem,
   IndicatorResult,
   MarketType,
@@ -43,6 +45,7 @@ import type {
   TimeframeType,
   VolumeProfileData,
 } from '../types/market';
+import { computeHoldingMetrics, formatHoldingQuantity } from '../utils/holdingsCalc';
 import { calculateVolumeProfile } from '../utils/volumeProfileCalc';
 import { DrawingToolbar } from './chart/DrawingToolbar';
 import { IndicatorMenu } from './chart/IndicatorMenu';
@@ -59,6 +62,7 @@ export interface ChartWorkspaceProps {
   market: MarketType;
   symbolName: string;
   quote?: QuoteItem | null;
+  holding?: HoldingPosition | null;
   onDrawingsSyncConflict?: (conflict: SyncConflictInfo) => void;
 }
 
@@ -193,6 +197,7 @@ export function ChartWorkspace({
   market,
   symbolName,
   quote,
+  holding,
   onDrawingsSyncConflict,
 }: ChartWorkspaceProps): JSX.Element {
   const queryClient = useQueryClient();
@@ -210,6 +215,7 @@ export function ChartWorkspace({
   const setSelectedDrawingId = useAppStore((s) => s.setSelectedDrawingId);
   const enabledIndicators = useAppStore((s) => s.enabledIndicators);
   const proxyWorkerUrl = useAppStore((s) => s.proxyWorkerUrl);
+  const showCostLine = useAppStore((s) => s.showCostLine);
 
   // 依據市場別與顏色模式動態計算紅漲綠跌（透過讀取 colorMode 確保切換時即時重渲染）
   const redUp = useMemo(() => {
@@ -376,6 +382,7 @@ export function ChartWorkspace({
   const fibonacciPrimitiveRef = useRef<FibonacciPrimitive | null>(null);
   const volumeProfilePrimitiveRef = useRef<VolumeProfilePrimitive | null>(null);
   const bollingerFillPrimitiveRef = useRef<BollingerBandFillPrimitive | null>(null);
+  const costPriceLineRef = useRef<IPriceLine | null>(null);
 
   // 互動狀態與即時參考 Refs（避免滑鼠事件重新綁定造成抖動）
   const barsRef = useRef<OHLCVBar[]>([]);
@@ -841,6 +848,7 @@ export function ChartWorkspace({
       resizeObserver.disconnect();
       indicatorSeriesRef.current = [];
       markersApiRef.current = null;
+      costPriceLineRef.current = null;
       bollingerFillPrimitiveRef.current = null;
       volumeProfilePrimitiveRef.current = null;
       fibonacciPrimitiveRef.current = null;
@@ -1007,6 +1015,38 @@ export function ChartWorkspace({
   useEffect(() => {
     scheduleVrvpRecalc();
   }, [vrvpEnabled, scheduleVrvpRecalc]);
+
+  // 繪製／更新「我的成本」水平虛線（依據庫存平均買進價與顯示開關）
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) return;
+
+    if (costPriceLineRef.current) {
+      try {
+        candleSeries.removePriceLine(costPriceLineRef.current);
+      } catch {
+        // 忽略已移除之價格線
+      }
+      costPriceLineRef.current = null;
+    }
+
+    if (
+      showCostLine &&
+      holding &&
+      holding.shares > 0 &&
+      holding.avg_cost > 0 &&
+      bars.length > 0
+    ) {
+      costPriceLineRef.current = candleSeries.createPriceLine({
+        price: holding.avg_cost,
+        color: '#F59E0B',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: '我的成本',
+      });
+    }
+  }, [holding, showCostLine, bars.length]);
 
   // 動態渲染技術指標（主圖疊加 + 多副圖 Pane + 買賣訊號 Markers；盤中更新時原地刷新不重建 Pane）
   useEffect(() => {
@@ -1854,8 +1894,10 @@ export function ChartWorkspace({
               </span>
             </div>
 
-            {/* 啟用中的指標即時數值 & VRVP POC 摘要 */}
-            {(crosshairReadout.indicators.length > 0 || (vrvpEnabled && vrvpSummary)) && (
+            {/* 啟用中的指標即時數值、VRVP POC 與持股成本摘要 */}
+            {(crosshairReadout.indicators.length > 0 ||
+              (vrvpEnabled && vrvpSummary) ||
+              (holding && holding.shares > 0)) && (
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-1 text-[11px]">
                 {crosshairReadout.indicators.map((ind) => (
                   <span
@@ -1881,6 +1923,25 @@ export function ChartWorkspace({
                     </span>
                   </span>
                 )}
+                {holding && holding.shares > 0 && (() => {
+                  const holdMetrics = computeHoldingMetrics(
+                    holding,
+                    quote?.price ?? crosshairReadout.close
+                  );
+                  return (
+                    <span className="inline-flex items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                      <span>持股 {formatHoldingQuantity(holding.shares, market)}</span>
+                      <span className="font-num">· 均價 {formatPrice(holding.avg_cost, market)}</span>
+                      {holdMetrics.roiPercent !== null && (
+                        <span className="font-num font-semibold">
+                          · 未實現 {holdMetrics.roiPercent >= 0 ? '+' : ''}
+                          {holdMetrics.roiPercent.toFixed(2)}%
+                        </span>
+                      )}
+                    </span>
+                  );
+                })()}
               </div>
             )}
           </div>
