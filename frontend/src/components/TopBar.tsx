@@ -19,7 +19,10 @@ import {
   PanelRightOpen,
   Radio,
   RefreshCw,
+  Settings,
+  Smartphone,
   Sun,
+  X,
 } from 'lucide-react';
 import { CLOUDFLARE_WORKER_SOURCE } from '../constants/cloudflareWorkerTemplate';
 import {
@@ -52,6 +55,8 @@ export interface TopBarProps {
   quote?: QuoteItem | null;
   isQuotesLoading?: boolean;
   isSyncBusy?: boolean;
+  isMobile?: boolean;
+  onOpenWatchlistTab?: () => void;
   onPersistPreferences: (patch: Partial<UserPreferences>) => void;
   onSyncNow: () => void;
   onAuthenticateDrive: () => void;
@@ -166,6 +171,8 @@ export function TopBar({
   quote,
   isQuotesLoading = false,
   isSyncBusy = false,
+  isMobile = false,
+  onOpenWatchlistTab,
   onPersistPreferences,
   onSyncNow,
   onAuthenticateDrive,
@@ -191,6 +198,7 @@ export function TopBar({
   const [colorMenuOpen, setColorMenuOpen] = useState(false);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
   const [workerMenuOpen, setWorkerMenuOpen] = useState(false);
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [clientIdInput, setClientIdInput] = useState(() => getStoredGoogleClientId());
   const [workerUrlInput, setWorkerUrlInput] = useState(() => proxyWorkerUrl);
   const [isTestingWorker, setIsTestingWorker] = useState(false);
@@ -224,6 +232,7 @@ export function TopBar({
         setColorMenuOpen(false);
         setSyncMenuOpen(false);
         setWorkerMenuOpen(false);
+        setMobileSettingsOpen(false);
       }
     };
 
@@ -283,6 +292,52 @@ export function TopBar({
     onPersistPreferences({ right_panel_open: nextOpen });
   };
 
+  const handleTestAndSaveWorker = async () => {
+    const normalized = normalizeWorkerUrl(workerUrlInput);
+    if (!normalized) {
+      setWorkerFeedback({
+        ok: false,
+        text: '網址格式無效，請輸入以 https:// 開頭的 Cloudflare Worker 網址。',
+      });
+      return;
+    }
+    setIsTestingWorker(true);
+    setWorkerFeedback(null);
+    const res = await testWorkerHealth(normalized);
+    setIsTestingWorker(false);
+    setWorkerFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setWorkerUrlInput(res.normalizedUrl);
+      setProxyWorkerUrl(res.normalizedUrl);
+      onPersistPreferences({ proxy_worker_url: res.normalizedUrl });
+      onWorkerUrlChanged?.(res.normalizedUrl);
+    }
+  };
+
+  const handleClearWorker = () => {
+    setWorkerUrlInput('');
+    setProxyWorkerUrl('');
+    setWorkerFeedback({
+      ok: true,
+      text: '已清除 Worker 設定，改回預設免費即時來源。',
+    });
+    onPersistPreferences({ proxy_worker_url: '' });
+    onWorkerUrlChanged?.('');
+  };
+
+  const handleCopyWorkerSource = async () => {
+    try {
+      await navigator.clipboard.writeText(CLOUDFLARE_WORKER_SOURCE);
+      setCopiedWorkerCode(true);
+      window.setTimeout(() => setCopiedWorkerCode(false), 2000);
+    } catch {
+      setWorkerFeedback({
+        ok: false,
+        text: '瀏覽器未允許自動複製，請從專案 worker/cloudflare-worker.js 複製。',
+      });
+    }
+  };
+
   const renderSyncIcon = () => {
     if (isSyncBusy || effectiveSyncState === 'syncing') {
       return <RefreshCw className="h-3.5 w-3.5 animate-spin" />;
@@ -301,6 +356,422 @@ export function TopBar({
     }
     return <Cloud className="h-3.5 w-3.5" />;
   };
+
+  if (isMobile) {
+    return (
+      <>
+        <header className="relative z-40 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 pt-[env(safe-area-inset-top)] dark:border-[#263142] dark:bg-[#111827]">
+          {/* 左側：目前標的膠囊按鈕（點擊快速回自選切換標的） */}
+          <button
+            type="button"
+            onClick={() => onOpenWatchlistTab?.()}
+            title="回到自選股清單切換標的"
+            className="flex min-w-0 cursor-pointer items-center gap-2 rounded-lg py-1 pr-2 text-left transition-colors duration-200 hover:bg-[#F1F5F9] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:hover:bg-[#1E293B] dark:focus-visible:ring-[#38BDF8]"
+          >
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#2563EB]/10 text-[#2563EB] dark:bg-[#38BDF8]/15 dark:text-[#38BDF8]">
+              <Activity className="h-4 w-4 stroke-[2.25]" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="font-num truncate text-sm font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                  {selectedSymbol}
+                </span>
+                <span
+                  className={`shrink-0 rounded px-1 py-[1px] text-[9px] font-semibold ${
+                    market === 'TW'
+                      ? 'bg-sky-500/12 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                      : 'bg-indigo-500/12 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
+                  }`}
+                >
+                  {market === 'TW' ? '台' : '美'}
+                </span>
+              </div>
+              <div className="max-w-[125px] truncate text-[11px] leading-tight text-[#475569] dark:text-[#94A3B8]">
+                {quote?.name || symbolName}
+              </div>
+            </div>
+          </button>
+
+          {/* 右側：即時報價摘要 ＋ 單顆設定按鈕 */}
+          <div className="flex shrink-0 items-center gap-2">
+            {isQuotesLoading && !quote ? (
+              <div className="flex items-center gap-1.5">
+                <div className="h-5 w-14 animate-pulse rounded bg-[#F1F5F9] dark:bg-[#1E293B]" />
+                <div className="h-5 w-12 animate-pulse rounded bg-[#F1F5F9] dark:bg-[#1E293B]" />
+              </div>
+            ) : (
+              <div className="flex flex-col items-end">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-num text-right text-base font-bold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]">
+                    {formatPrice(quote?.price, market, quote?.currency)}
+                  </span>
+                  <span
+                    className={`font-num inline-flex items-center rounded-md px-1.5 py-0.5 text-right text-[11px] font-semibold ${changeColors.badge}`}
+                  >
+                    {formatPercent(quote?.change_percent)}
+                  </span>
+                </div>
+
+                {isUsExtended &&
+                  quote?.extended_price !== undefined &&
+                  quote?.extended_price !== null && (
+                    <div className="font-num mt-0.5 flex items-center gap-1 text-[10px] leading-none">
+                      <span className="font-semibold text-amber-600 dark:text-amber-300">
+                        {quote.extended_session === 'PRE_MKT' ? '盤前' : '盤後'}
+                      </span>
+                      <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                        {formatPrice(quote.extended_price, market, quote.currency)}
+                      </span>
+                      <span className={`font-semibold ${extChangeColors.text}`}>
+                        ({formatPercent(quote.extended_change_percent)})
+                      </span>
+                    </div>
+                  )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMobileSettingsOpen(true)}
+              aria-label="開啟設定與同步選單"
+              aria-expanded={mobileSettingsOpen}
+              className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:border-[#263142] dark:bg-[#1E293B]/70 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
+            >
+              <Settings className="h-4.5 w-4.5" />
+              {pendingConflictsCount > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-[#111827]"
+                />
+              ) : proxyWorkerUrl ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#111827]"
+                />
+              ) : null}
+            </button>
+          </div>
+        </header>
+
+        {/* 手機版「設定與同步」底部滑出面板 */}
+        {mobileSettingsOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="設定與同步選單"
+            onClick={() => setMobileSettingsOpen(false)}
+            className="fixed inset-0 z-50 flex flex-col justify-end bg-slate-950/55 backdrop-blur-[2px]"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[86dvh] w-full overflow-y-auto rounded-t-2xl border-t border-[#E2E8F0] bg-white px-4 pt-2.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-[#263142] dark:bg-[#111827]"
+            >
+              {/* 頂部拖曳條與標題 */}
+              <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-[#CBD5E1] dark:bg-[#334155]" />
+              <div className="mb-3.5 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Settings className="h-4 w-4 text-[#2563EB] dark:text-[#38BDF8]" />
+                  <h2 className="text-base font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                    設定與同步
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileSettingsOpen(false)}
+                  aria-label="關閉設定選單"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
+                >
+                  <X className="h-4.5 w-4.5" />
+                </button>
+              </div>
+
+              <div className="space-y-3.5">
+                {/* 1. 外觀主題與漲跌顏色 */}
+                <section className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 dark:border-[#263142] dark:bg-[#0B1120]">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                        外觀主題
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                        目前使用{theme === 'dark' ? '深色模式' : '淺色模式'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleTheme}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:border-[#263142] dark:bg-[#111827] dark:text-[#F8FAFC]"
+                    >
+                      {theme === 'dark' ? (
+                        <>
+                          <Sun className="h-3.5 w-3.5 text-amber-400" />
+                          <span>切換淺色</span>
+                        </>
+                      ) : (
+                        <>
+                          <Moon className="h-3.5 w-3.5 text-[#2563EB]" />
+                          <span>切換深色</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="mt-3 border-t border-[#E2E8F0] pt-3 dark:border-[#263142]">
+                    <div className="mb-2 text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                      漲跌顏色慣例
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {COLOR_MODE_OPTIONS.map((opt) => {
+                        const selected = colorMode === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => handleSelectColorMode(opt.value)}
+                            className={`cursor-pointer rounded-lg border px-2 py-2 text-center text-xs font-medium transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                              selected
+                                ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB] dark:border-[#38BDF8] dark:bg-[#38BDF8]/15 dark:text-[#38BDF8]'
+                                : 'border-[#E2E8F0] bg-white text-[#475569] dark:border-[#263142] dark:bg-[#111827] dark:text-[#94A3B8]'
+                            }`}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
+
+                {/* 2. Google 雲端硬碟同步 */}
+                <section className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 dark:border-[#263142] dark:bg-[#0B1120]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Cloud className="h-4 w-4 text-[#2563EB] dark:text-[#38BDF8]" />
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                        Google 雲端硬碟同步
+                      </span>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${syncVisual.badgeClass}`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${syncVisual.dotClass}`} />
+                      {syncVisual.label}
+                    </span>
+                  </div>
+
+                  <p className="mt-2 text-[11px] leading-relaxed text-[#475569] dark:text-[#94A3B8]">
+                    {syncStatus?.message ||
+                      '尚未設定 Google 雲端硬碟憑證，目前以純本機模式運作。'}
+                  </p>
+
+                  <div className="mt-2.5 space-y-1.5 rounded-lg border border-[#E2E8F0] bg-white p-2.5 text-[11px] dark:border-[#263142] dark:bg-[#111827]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[#475569] dark:text-[#94A3B8]">
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        雲端資料夾
+                      </span>
+                      <span className="truncate font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                        {syncStatus?.folder_path || '投資 / 股票市場'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[#475569] dark:text-[#94A3B8]">
+                        <Clock className="h-3.5 w-3.5" />
+                        上次同步
+                      </span>
+                      <span className="font-num text-right text-[#0F172A] dark:text-[#F8FAFC]">
+                        {syncStatus?.last_synced_at
+                          ? formatRelativeTime(syncStatus.last_synced_at)
+                          : '尚未同步'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5">
+                    <label
+                      htmlFor="mobile-gdrive-client-id-input"
+                      className="block text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8]"
+                    >
+                      Google OAuth Client ID
+                    </label>
+                    <input
+                      id="mobile-gdrive-client-id-input"
+                      type="text"
+                      value={clientIdInput}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setClientIdInput(val);
+                        saveStoredGoogleClientId(val);
+                        onRefreshSyncStatus();
+                      }}
+                      placeholder="貼上 xxxx.apps.googleusercontent.com"
+                      className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-2 font-mono text-xs text-[#0F172A] placeholder:text-[#94A3B8] transition-all duration-200 focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25 dark:border-[#263142] dark:bg-[#111827] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#38BDF8] dark:focus:bg-[#0B1120] dark:focus:ring-[#38BDF8]/25"
+                    />
+                  </div>
+
+                  {pendingConflictsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileSettingsOpen(false);
+                        onOpenConflictModal();
+                      }}
+                      className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2.5 text-xs font-semibold text-white transition-all duration-200 active:scale-[0.98] dark:text-[#0B1120]"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <span>檢視並解決同步衝突（{pendingConflictsCount} 筆）</span>
+                    </button>
+                  )}
+
+                  <div className="mt-2.5">
+                    {syncStatus?.authenticated && effectiveSyncState !== 'auth_expired' ? (
+                      <button
+                        type="button"
+                        disabled={isSyncBusy}
+                        onClick={() => onSyncNow()}
+                        className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2.5 text-xs font-semibold text-white transition-all duration-200 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-[#38BDF8] dark:text-[#0B1120]"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${isSyncBusy ? 'animate-spin' : ''}`}
+                        />
+                        <span>{isSyncBusy ? '正在雙向同步...' : '立即雙向同步'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isSyncBusy || !clientIdInput.trim()}
+                        onClick={() => {
+                          setMobileSettingsOpen(false);
+                          onAuthenticateDrive();
+                        }}
+                        className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2.5 text-xs font-semibold text-white transition-all duration-200 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-[#38BDF8] dark:text-[#0B1120]"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        <span>
+                          {effectiveSyncState === 'auth_expired'
+                            ? '重新連結 Google 雲端硬碟'
+                            : '連結 Google 雲端硬碟'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </section>
+
+                {/* 3. 官方即時通道（Cloudflare Worker） */}
+                <section className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 dark:border-[#263142] dark:bg-[#0B1120]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Radio className="h-4 w-4 text-emerald-500" />
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                        台股官方即時通道（Cloudflare）
+                      </span>
+                    </div>
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        proxyWorkerUrl
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300'
+                          : 'border-[#CBD5E1] bg-white text-[#475569] dark:border-[#334155] dark:bg-[#111827] dark:text-[#94A3B8]'
+                      }`}
+                    >
+                      {proxyWorkerUrl ? '已啟用' : '未設定'}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5">
+                    <label
+                      htmlFor="mobile-cf-worker-url-input"
+                      className="block text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8]"
+                    >
+                      Worker 專屬網址
+                    </label>
+                    <input
+                      id="mobile-cf-worker-url-input"
+                      type="url"
+                      value={workerUrlInput}
+                      onChange={(e) => {
+                        setWorkerUrlInput(e.target.value);
+                        if (workerFeedback) setWorkerFeedback(null);
+                      }}
+                      placeholder="https://stockpulse-proxy.你的帳號.workers.dev"
+                      className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-2 font-mono text-xs text-[#0F172A] placeholder:text-[#94A3B8] transition-all duration-200 focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25 dark:border-[#263142] dark:bg-[#111827] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#38BDF8] dark:focus:bg-[#0B1120] dark:focus:ring-[#38BDF8]/25"
+                    />
+                  </div>
+
+                  {workerFeedback && (
+                    <div
+                      className={`mt-2 rounded-lg border px-2.5 py-2 text-[11px] leading-snug ${
+                        workerFeedback.ok
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300'
+                          : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:border-rose-400/30 dark:bg-rose-500/12 dark:text-rose-300'
+                      }`}
+                    >
+                      {workerFeedback.text}
+                    </div>
+                  )}
+
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isTestingWorker}
+                      onClick={() => void handleTestAndSaveWorker()}
+                      className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2.5 text-xs font-semibold text-white transition-all duration-200 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-[#38BDF8] dark:text-[#0B1120]"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${isTestingWorker ? 'animate-spin' : ''}`}
+                      />
+                      <span>{isTestingWorker ? '正在測試連線...' : '儲存並測試連線'}</span>
+                    </button>
+
+                    {proxyWorkerUrl && (
+                      <button
+                        type="button"
+                        disabled={isTestingWorker}
+                        onClick={handleClearWorker}
+                        className="cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-3 py-2.5 text-xs font-medium text-[#475569] transition-all duration-200 dark:border-[#263142] dark:bg-[#111827] dark:text-[#94A3B8]"
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyWorkerSource()}
+                    className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#0F172A] transition-all duration-200 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC]"
+                  >
+                    {copiedWorkerCode ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        <span className="text-emerald-600 dark:text-emerald-400">已複製程式碼！</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>一鍵複製 Worker 程式碼</span>
+                      </>
+                    )}
+                  </button>
+                </section>
+
+                {/* 4. 加入主畫面使用提示 */}
+                <section className="flex items-start gap-2.5 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC]/80 p-3 text-[11px] leading-relaxed text-[#475569] dark:border-[#334155] dark:bg-[#0B1120]/60 dark:text-[#94A3B8]">
+                  <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#38BDF8]" />
+                  <div>
+                    <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                      安裝為手機桌面 App（全螢幕看盤）
+                    </div>
+                    <p className="mt-0.5">
+                      iPhone Safari 點下方「分享 → 加入主畫面」，或 Android Chrome 點右上「⋮ → 加到主畫面」，開啟即可隱藏網址列全螢幕看盤。
+                    </p>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <header className="relative z-40 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-white px-4 dark:border-[#263142] dark:bg-[#111827]">

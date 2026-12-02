@@ -14,6 +14,8 @@ import type {
   WatchlistState,
 } from '../types/market';
 
+export type MobileTabType = 'watchlist' | 'chart' | 'holdings' | 'info';
+
 export interface ActiveIndicatorConfig {
   id: string;
   enabled: boolean;
@@ -48,6 +50,10 @@ interface AppStore {
   // Google Drive 同步狀態
   syncStatus: SyncStatusResponse | null;
   activeConflict: SyncConflictInfo | null;
+
+  // 行動端分頁狀態（預設開啟自選股清單）
+  mobileTab: MobileTabType;
+  setMobileTab: (tab: MobileTabType) => void;
 
   // Actions
   setTheme: (theme: ThemeType) => void;
@@ -117,6 +123,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   syncStatus: null,
   activeConflict: null,
+  mobileTab: 'watchlist',
+  setMobileTab: (mobileTab) => set({ mobileTab }),
 
   setTheme: (theme) => {
     if (typeof document !== 'undefined') {

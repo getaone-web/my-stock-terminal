@@ -25,7 +25,7 @@ import type {
   Time,
   WhitespaceData,
 } from 'lightweight-charts';
-import { AlertCircle, Clock, RefreshCw } from 'lucide-react';
+import { AlertCircle, ChevronDown, ChevronUp, Clock, Pencil, RefreshCw } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { getMarketTodayDateStr, isMarketOpen } from '../services/marketHours';
 import { useAppStore } from '../store/useAppStore';
@@ -43,6 +43,7 @@ import type {
   SyncConflictInfo,
   ThemeType,
   TimeframeType,
+  UserPreferences,
   VolumeProfileData,
 } from '../types/market';
 import { computeHoldingMetrics, formatHoldingQuantity } from '../utils/holdingsCalc';
@@ -63,6 +64,9 @@ export interface ChartWorkspaceProps {
   symbolName: string;
   quote?: QuoteItem | null;
   holding?: HoldingPosition | null;
+  isMobile?: boolean;
+  isVisibleOnMobile?: boolean;
+  onPersistPreferences?: (patch: Partial<UserPreferences>) => void;
   onDrawingsSyncConflict?: (conflict: SyncConflictInfo) => void;
 }
 
@@ -198,6 +202,9 @@ export function ChartWorkspace({
   symbolName,
   quote,
   holding,
+  isMobile = false,
+  isVisibleOnMobile = true,
+  onPersistPreferences,
   onDrawingsSyncConflict,
 }: ChartWorkspaceProps): JSX.Element {
   const queryClient = useQueryClient();
@@ -207,6 +214,7 @@ export function ChartWorkspace({
   const colorMode = useAppStore((s) => s.colorMode);
   const isRedUpFn = useAppStore((s) => s.isRedUp);
   const timeframe = useAppStore((s) => s.timeframe);
+  const setTimeframe = useAppStore((s) => s.setTimeframe);
   const vrvpEnabled = useAppStore((s) => s.vrvpEnabled);
   const activeDrawingTool = useAppStore((s) => s.activeDrawingTool);
   const setActiveDrawingTool = useAppStore((s) => s.setActiveDrawingTool);
@@ -228,6 +236,8 @@ export function ChartWorkspace({
   // 追蹤目前市場是否處於盤中，每 60 秒檢查一次以自動啟停 30 秒輪詢
   const [marketOpen, setMarketOpen] = useState<boolean>(() => isMarketOpen(market));
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const [mobileDrawingsOpen, setMobileDrawingsOpen] = useState(false);
+  const [mobileLegendExpanded, setMobileLegendExpanded] = useState(false);
 
   useEffect(() => {
     setMarketOpen(isMarketOpen(market));
@@ -970,11 +980,13 @@ export function ChartWorkspace({
 
     if (isNewViewport) {
       lastViewportKeyRef.current = viewportKey;
-      // 首次載入或切換股票／週期：預設聚焦最近約 120 根 K 棒
-      if (bars.length > 130) {
+      // 首次載入或切換股票／週期：手機寬度聚焦最近 65 根 K 棒、桌機聚焦約 125 根 K 棒
+      const containerWidth = chartContainerRef.current?.clientWidth ?? 1000;
+      const defaultVisibleBars = containerWidth < 640 ? 65 : 125;
+      if (bars.length > defaultVisibleBars + 5) {
         chart.timeScale().setVisibleLogicalRange({
-          from: bars.length - 125,
-          to: bars.length + 5,
+          from: bars.length - defaultVisibleBars,
+          to: bars.length + 4,
         });
       } else {
         chart.timeScale().fitContent();
@@ -1010,6 +1022,29 @@ export function ChartWorkspace({
     syncPrimitivesState({ bars });
     scheduleVrvpRecalc();
   }, [bars, symbol, timeframe, syncPrimitivesState, scheduleVrvpRecalc]);
+
+  // 行動端切換回「圖表」分頁時，確保畫布正確取得顯示後尺寸並重算 VRVP
+  useEffect(() => {
+    if (!isMobile || !isVisibleOnMobile) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const container = chartContainerRef.current;
+        const chart = chartRef.current;
+        if (!container || !chart) return;
+        const rect = container.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          chart.resize(Math.floor(rect.width), Math.floor(rect.height));
+          scheduleVrvpRecalc();
+        }
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [isMobile, isVisibleOnMobile, scheduleVrvpRecalc]);
 
   // VRVP 開關變更時立刻重算或清空
   useEffect(() => {
@@ -1765,78 +1800,197 @@ export function ChartWorkspace({
   const isEmpty = !isLoading && !isError && bars.length === 0;
   const staleCache = Boolean(ohlcvQuery.data?.stale);
 
+  const showMobileDrawingsRow =
+    isMobile &&
+    (mobileDrawingsOpen || activeDrawingTool !== 'select' || selectedDrawing !== null);
+
+  const hasExtraMobileReadout = Boolean(
+    crosshairReadout &&
+      (crosshairReadout.indicators.length > 0 ||
+        (vrvpEnabled && vrvpSummary) ||
+        (holding && holding.shares > 0))
+  );
+
   return (
     <section className="relative flex h-full min-w-0 flex-1 flex-col bg-[#F8FAFC] dark:bg-[#0B1120]">
-      {/* 頂部圖表控制列：互動繪圖工具列 + 技術指標設定（relative z-30 確保指標選單浮在圖表畫布上方） */}
-      <div className="relative z-30 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/85 px-3 py-1.5 backdrop-blur-xs dark:border-[#263142] dark:bg-[#0F172A]/90">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 互動繪圖工具列 */}
-          <DrawingToolbar
-            selectedDrawing={selectedDrawing}
-            drawingsCount={drawings.length}
-            isSaving={isSavingDrawings}
-            onDeleteSelected={handleDeleteSelected}
-            onClearAll={handleClearAllDrawings}
-            onChangeSelectedColor={handleChangeSelectedColor}
-            onToggleExtendRight={handleToggleExtendRight}
-          />
-        </div>
+      {/* 頂部圖表控制列：手機精簡單列＋可摺疊繪圖列 / 桌機完整工具列 */}
+      {isMobile ? (
+        <div className="relative z-30 border-b border-slate-200 bg-white/90 px-2.5 py-1.5 backdrop-blur-xs dark:border-[#263142] dark:bg-[#0F172A]/95">
+          <div className="flex items-center justify-between gap-1.5">
+            {/* 週期分段切換：日 / 週 / 月 */}
+            <div
+              className="flex items-center rounded-lg border border-[#E2E8F0] bg-[#F1F5F9] p-0.5 dark:border-[#263142] dark:bg-[#0B1120]"
+              role="group"
+              aria-label="K 線時間週期"
+            >
+              {TIMEFRAME_OPTIONS.map((opt) => {
+                const active = timeframe === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      setTimeframe(opt.value);
+                      onPersistPreferences?.({ default_timeframe: opt.value });
+                    }}
+                    aria-pressed={active}
+                    className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                      active
+                        ? 'bg-white text-[#2563EB] shadow-xs dark:bg-[#1E293B] dark:text-[#38BDF8]'
+                        : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    {opt.label.slice(0, 1)}
+                  </button>
+                );
+              })}
+            </div>
 
-        {/* 右側：即時狀態標籤、手動刷新按鈕與技術指標設定選單 */}
-        <div className="flex items-center gap-2">
-          <div
-            title={
-              marketOpen
-                ? market === 'TW'
-                  ? proxyWorkerUrl
-                    ? '已連線個人 Cloudflare 官方 5 秒即時通道，每 10 秒同步'
-                    : '盤中每 10 秒同步（可於右上角設定免費 Cloudflare Worker 啟用台股官方 5 秒即時撮合）'
-                  : '盤中每 10 秒自動更新今日即時 K 線與技術指標'
-                : '目前為休市時段，顯示最新完整日線資料'
-            }
-            className="hidden items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2.5 py-1 text-[11px] font-medium text-slate-600 sm:inline-flex dark:border-slate-700/80 dark:bg-slate-900/80 dark:text-slate-300"
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                marketOpen
-                  ? 'animate-pulse bg-emerald-500'
-                  : 'bg-slate-400 dark:bg-slate-500'
-              }`}
-            />
-            <span>{marketOpen ? '盤中每 10 秒同步' : '已收盤'}</span>
-            {(ohlcvQuery.data?.updated_at || ohlcvQuery.dataUpdatedAt > 0) && (
-              <span className="font-num text-slate-400 dark:text-slate-500">
-                {new Date(
-                  ohlcvQuery.data?.updated_at ?? ohlcvQuery.dataUpdatedAt
-                ).toLocaleTimeString('zh-TW', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  ...(marketOpen ? { second: '2-digit' } : {}),
-                  hour12: false,
-                })}
-              </span>
-            )}
+            {/* 右側精簡操作：繪圖摺疊鈕 + 刷新 + 指標 */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (showMobileDrawingsRow) {
+                    setActiveDrawingTool('select');
+                    setMobileDrawingsOpen(false);
+                  } else {
+                    setMobileDrawingsOpen(true);
+                  }
+                }}
+                aria-expanded={showMobileDrawingsRow}
+                title="展開或收合畫線與 VRVP 工具"
+                className={`flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+                  showMobileDrawingsRow
+                    ? 'border-sky-500/40 bg-sky-500/12 text-sky-600 dark:border-sky-400/40 dark:bg-sky-400/15 dark:text-sky-300'
+                    : 'border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300'
+                }`}
+              >
+                <Pencil className="h-3.5 w-3.5 shrink-0" />
+                <span>繪圖</span>
+                {drawings.length > 0 && (
+                  <span className="font-num rounded-full bg-slate-200/90 px-1 py-[1px] text-[10px] leading-none font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    {drawings.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleManualRefresh()}
+                disabled={isManualRefreshing || ohlcvQuery.isFetching}
+                title="立即刷新最新 K 線與技術指標"
+                aria-label="立即刷新 K 線"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-all duration-200 active:scale-95 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    isManualRefreshing || ohlcvQuery.isFetching ? 'animate-spin text-sky-500' : ''
+                  }`}
+                />
+              </button>
+
+              <IndicatorMenu />
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleManualRefresh()}
-            disabled={isManualRefreshing || ohlcvQuery.isFetching}
-            title="立即刷新最新 K 線與技術指標"
-            aria-label="立即刷新 K 線"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-all duration-200 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${
-                isManualRefreshing || ohlcvQuery.isFetching ? 'animate-spin text-sky-500' : ''
-              }`}
-            />
-            <span className="hidden md:inline">刷新</span>
-          </button>
-
-          <IndicatorMenu />
+          {showMobileDrawingsRow && (
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-slate-200/80 pt-1.5 dark:border-slate-800">
+              <div className="min-w-0 flex-1 overflow-x-auto">
+                <DrawingToolbar
+                  selectedDrawing={selectedDrawing}
+                  drawingsCount={drawings.length}
+                  isSaving={isSavingDrawings}
+                  onDeleteSelected={handleDeleteSelected}
+                  onClearAll={handleClearAllDrawings}
+                  onChangeSelectedColor={handleChangeSelectedColor}
+                  onToggleExtendRight={handleToggleExtendRight}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveDrawingTool('select');
+                  setMobileDrawingsOpen(false);
+                }}
+                className="shrink-0 cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              >
+                收合
+              </button>
+            </div>
+          )}
         </div>
-      </div>
+      ) : (
+        <div className="relative z-30 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/85 px-3 py-1.5 backdrop-blur-xs dark:border-[#263142] dark:bg-[#0F172A]/90">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 互動繪圖工具列 */}
+            <DrawingToolbar
+              selectedDrawing={selectedDrawing}
+              drawingsCount={drawings.length}
+              isSaving={isSavingDrawings}
+              onDeleteSelected={handleDeleteSelected}
+              onClearAll={handleClearAllDrawings}
+              onChangeSelectedColor={handleChangeSelectedColor}
+              onToggleExtendRight={handleToggleExtendRight}
+            />
+          </div>
+
+          {/* 右側：即時狀態標籤、手動刷新按鈕與技術指標設定選單 */}
+          <div className="flex items-center gap-2">
+            <div
+              title={
+                marketOpen
+                  ? market === 'TW'
+                    ? proxyWorkerUrl
+                      ? '已連線個人 Cloudflare 官方 5 秒即時通道，每 10 秒同步'
+                      : '盤中每 10 秒同步（可於右上角設定免費 Cloudflare Worker 啟用台股官方 5 秒即時撮合）'
+                    : '盤中每 10 秒自動更新今日即時 K 線與技術指標'
+                  : '目前為休市時段，顯示最新完整日線資料'
+              }
+              className="hidden items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2.5 py-1 text-[11px] font-medium text-slate-600 sm:inline-flex dark:border-slate-700/80 dark:bg-slate-900/80 dark:text-slate-300"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  marketOpen
+                    ? 'animate-pulse bg-emerald-500'
+                    : 'bg-slate-400 dark:bg-slate-500'
+                }`}
+              />
+              <span>{marketOpen ? '盤中每 10 秒同步' : '已收盤'}</span>
+              {(ohlcvQuery.data?.updated_at || ohlcvQuery.dataUpdatedAt > 0) && (
+                <span className="font-num text-slate-400 dark:text-slate-500">
+                  {new Date(
+                    ohlcvQuery.data?.updated_at ?? ohlcvQuery.dataUpdatedAt
+                  ).toLocaleTimeString('zh-TW', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    ...(marketOpen ? { second: '2-digit' } : {}),
+                    hour12: false,
+                  })}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleManualRefresh()}
+              disabled={isManualRefreshing || ohlcvQuery.isFetching}
+              title="立即刷新最新 K 線與技術指標"
+              aria-label="立即刷新 K 線"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-all duration-200 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  isManualRefreshing || ohlcvQuery.isFetching ? 'animate-spin text-sky-500' : ''
+                }`}
+              />
+              <span className="hidden md:inline">刷新</span>
+            </button>
+
+            <IndicatorMenu />
+          </div>
+        </div>
+      )}
 
       {/* 主圖表畫布容器 */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -1848,103 +2002,147 @@ export function ChartWorkspace({
           }`}
         />
 
-        {/* 左上角即時 OHLCV 與指標十字游標讀數列 */}
+        {/* 左上角即時 OHLCV 與指標十字游標讀數列（手機預設精簡單行不遮擋 K 線） */}
         {!isLoading && !isError && crosshairReadout && (
-          <div className="pointer-events-none absolute top-2.5 left-3 z-10 flex max-w-[calc(100%-6rem)] flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 py-1 text-[11px] backdrop-blur-xs dark:border-slate-800/80 dark:bg-[#0B1120]/80">
-              <span className="font-num font-semibold text-slate-600 dark:text-slate-300">
-                {crosshairReadout.time}
-              </span>
-              <span className="text-slate-400 dark:text-slate-500">
-                開{' '}
-                <strong className="font-num font-semibold text-slate-800 dark:text-slate-100">
-                  {formatPrice(crosshairReadout.open, market)}
-                </strong>
-              </span>
-              <span className="text-slate-400 dark:text-slate-500">
-                高{' '}
-                <strong className="font-num font-semibold text-slate-800 dark:text-slate-100">
-                  {formatPrice(crosshairReadout.high, market)}
-                </strong>
-              </span>
-              <span className="text-slate-400 dark:text-slate-500">
-                低{' '}
-                <strong className="font-num font-semibold text-slate-800 dark:text-slate-100">
-                  {formatPrice(crosshairReadout.low, market)}
-                </strong>
-              </span>
-              <span className="text-slate-400 dark:text-slate-500">
-                收{' '}
-                <strong className={`font-num font-semibold ${readoutDelta?.colorClass ?? ''}`}>
-                  {formatPrice(crosshairReadout.close, market)}
-                </strong>
-              </span>
-              {readoutDelta && (
-                <span className={`font-num font-semibold ${readoutDelta.colorClass}`}>
-                  {readoutDelta.diff >= 0 ? '+' : ''}
-                  {formatPrice(readoutDelta.diff, market)} ({readoutDelta.pct >= 0 ? '+' : ''}
-                  {readoutDelta.pct.toFixed(2)}%)
+          isMobile && !mobileLegendExpanded ? (
+            <div className="pointer-events-none absolute top-2 left-2.5 z-10 flex max-w-[calc(100%-4.5rem)] items-center gap-1.5">
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-white/85 px-2 py-1 text-[11px] backdrop-blur-xs dark:border-slate-800/80 dark:bg-[#0B1120]/85">
+                <span className="font-num font-semibold text-slate-600 dark:text-slate-300">
+                  {crosshairReadout.time.slice(5)}
                 </span>
-              )}
-              <span className="text-slate-400 dark:text-slate-500">
-                量{' '}
-                <strong className="font-num font-semibold text-slate-700 dark:text-slate-200">
-                  {formatVolume(crosshairReadout.volume)}
-                </strong>
-              </span>
-            </div>
-
-            {/* 啟用中的指標即時數值、VRVP POC 與持股成本摘要 */}
-            {(crosshairReadout.indicators.length > 0 ||
-              (vrvpEnabled && vrvpSummary) ||
-              (holding && holding.shares > 0)) && (
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-1 text-[11px]">
-                {crosshairReadout.indicators.map((ind) => (
-                  <span
-                    key={ind.key}
-                    className="inline-flex items-center gap-1 rounded bg-white/75 px-1.5 py-0.5 dark:bg-[#0B1120]/75"
-                  >
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: ind.color }}
-                    />
-                    <span className="text-slate-500 dark:text-slate-400">{ind.label}</span>
-                    <span className="font-num font-semibold text-slate-800 dark:text-slate-100">
-                      {ind.value.toFixed(2)}
-                    </span>
-                  </span>
-                ))}
-                {vrvpEnabled && vrvpSummary && (
-                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300">
-                    <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
-                    <span>VRVP POC</span>
-                    <span className="font-num font-semibold">
-                      {formatPrice(vrvpSummary.poc_price, market)}
-                    </span>
+                <span className="text-slate-400 dark:text-slate-500">
+                  收{' '}
+                  <strong className={`font-num font-semibold ${readoutDelta?.colorClass ?? ''}`}>
+                    {formatPrice(crosshairReadout.close, market)}
+                  </strong>
+                </span>
+                {readoutDelta && (
+                  <span className={`font-num font-semibold ${readoutDelta.colorClass}`}>
+                    {readoutDelta.pct >= 0 ? '+' : ''}
+                    {readoutDelta.pct.toFixed(2)}%
                   </span>
                 )}
-                {holding && holding.shares > 0 && (() => {
-                  const holdMetrics = computeHoldingMetrics(
-                    holding,
-                    quote?.price ?? crosshairReadout.close
-                  );
-                  return (
-                    <span className="inline-flex items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300">
-                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                      <span>持股 {formatHoldingQuantity(holding.shares, market)}</span>
-                      <span className="font-num">· 均價 {formatPrice(holding.avg_cost, market)}</span>
-                      {holdMetrics.roiPercent !== null && (
-                        <span className="font-num font-semibold">
-                          · 未實現 {holdMetrics.roiPercent >= 0 ? '+' : ''}
-                          {holdMetrics.roiPercent.toFixed(2)}%
-                        </span>
-                      )}
-                    </span>
-                  );
-                })()}
               </div>
-            )}
-          </div>
+              {hasExtraMobileReadout && (
+                <button
+                  type="button"
+                  onClick={() => setMobileLegendExpanded(true)}
+                  aria-expanded={false}
+                  className="pointer-events-auto inline-flex cursor-pointer items-center gap-0.5 rounded-lg border border-slate-200/80 bg-white/90 px-2 py-1 text-[11px] font-medium text-slate-700 shadow-xs backdrop-blur-xs dark:border-slate-700/80 dark:bg-[#0F172A]/90 dark:text-slate-200"
+                >
+                  <span>指標</span>
+                  <ChevronDown className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="pointer-events-none absolute top-2.5 left-3 z-10 flex max-w-[calc(100%-5.5rem)] flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 py-1 text-[11px] backdrop-blur-xs dark:border-slate-800/80 dark:bg-[#0B1120]/80">
+                <span className="font-num font-semibold text-slate-600 dark:text-slate-300">
+                  {crosshairReadout.time}
+                </span>
+                <span className="text-slate-400 dark:text-slate-500">
+                  開{' '}
+                  <strong className="font-num font-semibold text-slate-800 dark:text-slate-100">
+                    {formatPrice(crosshairReadout.open, market)}
+                  </strong>
+                </span>
+                <span className="text-slate-400 dark:text-slate-500">
+                  高{' '}
+                  <strong className="font-num font-semibold text-slate-800 dark:text-slate-100">
+                    {formatPrice(crosshairReadout.high, market)}
+                  </strong>
+                </span>
+                <span className="text-slate-400 dark:text-slate-500">
+                  低{' '}
+                  <strong className="font-num font-semibold text-slate-800 dark:text-slate-100">
+                    {formatPrice(crosshairReadout.low, market)}
+                  </strong>
+                </span>
+                <span className="text-slate-400 dark:text-slate-500">
+                  收{' '}
+                  <strong className={`font-num font-semibold ${readoutDelta?.colorClass ?? ''}`}>
+                    {formatPrice(crosshairReadout.close, market)}
+                  </strong>
+                </span>
+                {readoutDelta && (
+                  <span className={`font-num font-semibold ${readoutDelta.colorClass}`}>
+                    {readoutDelta.diff >= 0 ? '+' : ''}
+                    {formatPrice(readoutDelta.diff, market)} ({readoutDelta.pct >= 0 ? '+' : ''}
+                    {readoutDelta.pct.toFixed(2)}%)
+                  </span>
+                )}
+                <span className="text-slate-400 dark:text-slate-500">
+                  量{' '}
+                  <strong className="font-num font-semibold text-slate-700 dark:text-slate-200">
+                    {formatVolume(crosshairReadout.volume)}
+                  </strong>
+                </span>
+                {isMobile && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileLegendExpanded(false)}
+                    aria-expanded={true}
+                    className="pointer-events-auto ml-auto inline-flex cursor-pointer items-center gap-0.5 rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <span>收合</span>
+                    <ChevronUp className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* 啟用中的指標即時數值、VRVP POC 與持股成本摘要 */}
+              {(crosshairReadout.indicators.length > 0 ||
+                (vrvpEnabled && vrvpSummary) ||
+                (holding && holding.shares > 0)) && (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-1 text-[11px]">
+                  {crosshairReadout.indicators.map((ind) => (
+                    <span
+                      key={ind.key}
+                      className="inline-flex items-center gap-1 rounded bg-white/75 px-1.5 py-0.5 dark:bg-[#0B1120]/75"
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: ind.color }}
+                      />
+                      <span className="text-slate-500 dark:text-slate-400">{ind.label}</span>
+                      <span className="font-num font-semibold text-slate-800 dark:text-slate-100">
+                        {ind.value.toFixed(2)}
+                      </span>
+                    </span>
+                  ))}
+                  {vrvpEnabled && vrvpSummary && (
+                    <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
+                      <span>VRVP POC</span>
+                      <span className="font-num font-semibold">
+                        {formatPrice(vrvpSummary.poc_price, market)}
+                      </span>
+                    </span>
+                  )}
+                  {holding && holding.shares > 0 && (() => {
+                    const holdMetrics = computeHoldingMetrics(
+                      holding,
+                      quote?.price ?? crosshairReadout.close
+                    );
+                    return (
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                        <span>持股 {formatHoldingQuantity(holding.shares, market)}</span>
+                        <span className="font-num">· 均價 {formatPrice(holding.avg_cost, market)}</span>
+                        {holdMetrics.roiPercent !== null && (
+                          <span className="font-num font-semibold">
+                            · 未實現 {holdMetrics.roiPercent >= 0 ? '+' : ''}
+                            {holdMetrics.roiPercent.toFixed(2)}%
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+          )
         )}
 
         {/* 繪圖操作引導浮動條 */}

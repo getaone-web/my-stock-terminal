@@ -325,7 +325,8 @@ export function IndicatorMenu() {
         }`}
       >
         <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-        <span>技術指標</span>
+        <span className="hidden sm:inline">技術指標</span>
+        <span className="sm:hidden">指標</span>
         {activeCount > 0 && (
           <span className="font-num rounded-full bg-sky-500 px-1.5 py-0.5 text-[10px] leading-none font-bold text-white dark:text-slate-950">
             {activeCount}
@@ -337,7 +338,7 @@ export function IndicatorMenu() {
         <div
           role="dialog"
           aria-label="技術指標設定選單"
-          className="absolute right-0 z-40 mt-2 w-[360px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700/90 dark:bg-[#0F172A]"
+          className="absolute right-0 z-50 mt-2 flex w-[min(360px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl md:z-40 dark:border-slate-700/90 dark:bg-[#0F172A]"
         >
           {/* 標題列 */}
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
@@ -371,7 +372,7 @@ export function IndicatorMenu() {
           </div>
 
           {/* 指標清單內容（可捲動） */}
-          <div className="max-h-[70vh] space-y-4 overflow-y-auto p-3.5">
+          <div className="max-h-[62dvh] flex-1 space-y-4 overflow-y-auto p-3.5 md:max-h-[70vh]">
             {/* 區塊一：內建技術指標 — 主圖疊加 */}
             <section className="space-y-2">
               <div className="flex items-center justify-between px-0.5">

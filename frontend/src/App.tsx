@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from './api/client';
 import { ChartWorkspace } from './components/ChartWorkspace';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { RightInfoPanel } from './components/RightInfoPanel';
 import {
   SyncConflictModal,
@@ -16,6 +17,7 @@ import {
 } from './components/SyncConflictModal';
 import { TopBar } from './components/TopBar';
 import { WatchlistSidebar } from './components/WatchlistSidebar';
+import { useIsMobile } from './hooks/useIsMobile';
 import { useAppStore } from './store/useAppStore';
 import type {
   HoldingPosition,
@@ -56,6 +58,9 @@ export default function App() {
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const activeConflict = useAppStore((s) => s.activeConflict);
   const setActiveConflict = useAppStore((s) => s.setActiveConflict);
+  const mobileTab = useAppStore((s) => s.mobileTab);
+  const setMobileTab = useAppStore((s) => s.setMobileTab);
+  const isMobile = useIsMobile();
 
   const [quotesResponse, setQuotesResponse] = useState<QuotesResponse | undefined>(
     undefined
@@ -602,8 +607,18 @@ export default function App() {
     [queryClient, pushToast]
   );
 
+  const handleSelectSymbolMobile = useCallback(
+    (symbol: string) => {
+      setSelectedSymbol(symbol);
+      if (isMobile) {
+        setMobileTab('chart');
+      }
+    },
+    [isMobile, setSelectedSymbol, setMobileTab]
+  );
+
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-[#F8FAFC]">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-[#F8FAFC]">
       {/* 頂部導覽列（高 56px） */}
       <TopBar
         selectedSymbol={selectedSymbol}
@@ -612,6 +627,8 @@ export default function App() {
         quote={selectedQuote}
         isQuotesLoading={isQuotesLoading}
         isSyncBusy={isSyncBusy}
+        isMobile={isMobile}
+        onOpenWatchlistTab={() => setMobileTab('watchlist')}
         onPersistPreferences={handlePersistPreferences}
         onSyncNow={() => void handleSyncNow()}
         onAuthenticateDrive={() => void handleAuthenticateDrive()}
@@ -620,11 +637,14 @@ export default function App() {
         onWorkerUrlChanged={handleWorkerUrlChanged}
       />
 
-      {/* 三欄式看盤工作台主體 */}
+      {/* 桌機三欄式工作台 / 手機單欄專注切換 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* 左欄：Google 財經極簡自選股面板（280px） */}
+        {/* 左欄：Google 財經極簡自選股面板（桌機 280px，手機全寬分頁） */}
         <WatchlistSidebar
           isWatchlistLoading={watchlistQuery.isLoading}
+          isMobile={isMobile}
+          isVisibleOnMobile={mobileTab === 'watchlist'}
+          onSelectSymbolMobile={handleSelectSymbolMobile}
           onAddSymbol={handleAddSymbol}
           onRemoveSymbol={handleRemoveSymbol}
           onQuotesUpdate={handleQuotesUpdate}
@@ -633,28 +653,52 @@ export default function App() {
         />
 
         {/* 中欄：TradingView 互動 K 線與繪圖工作區 */}
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC] dark:bg-[#0B1120]">
+        <main
+          className={
+            isMobile
+              ? mobileTab === 'chart'
+                ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC] dark:bg-[#0B1120]'
+                : 'hidden'
+              : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC] dark:bg-[#0B1120]'
+          }
+        >
           <ChartWorkspace
             symbol={selectedSymbol}
             market={selectedMarket}
             symbolName={selectedSymbolName}
             quote={selectedQuote}
             holding={selectedHolding}
+            isMobile={isMobile}
+            isVisibleOnMobile={mobileTab === 'chart'}
+            onPersistPreferences={handlePersistPreferences}
             onDrawingsSyncConflict={handleDrawingsSyncConflict}
           />
         </main>
 
-        {/* 右欄：基本面、財經新聞與庫存管理面板（340px，可收合） */}
+        {/* 右欄：基本面、財經新聞與庫存管理面板（桌機 340px 可收合，手機分為庫存與資訊分頁） */}
         <RightInfoPanel
           symbol={selectedSymbol}
           market={selectedMarket}
           quote={selectedQuote}
           quotes={quotesResponse?.quotes}
+          isMobile={isMobile}
+          mobileMode={
+            mobileTab === 'holdings' ? 'holdings' : mobileTab === 'info' ? 'info' : null
+          }
+          onSelectSymbolMobile={handleSelectSymbolMobile}
           onSaveHolding={handleSaveHolding}
           onRemoveHolding={handleRemoveHolding}
           onPersistPreferences={handlePersistPreferences}
         />
       </div>
+
+      {/* 手機底部拇指導覽列（僅於 < 768px 顯示） */}
+      <MobileBottomNav
+        activeTab={mobileTab}
+        onChangeTab={setMobileTab}
+        holdingsCount={Object.keys(watchlistState?.holdings ?? {}).length}
+        watchlistCount={watchlistState?.items.length ?? 0}
+      />
 
       {/* 多機同步衝突解決對話框 */}
       <SyncConflictModal
@@ -663,11 +707,11 @@ export default function App() {
         onResolved={handleConflictResolved}
       />
 
-      {/* 右下角低調 Toast 通知條 */}
+      {/* 低調 Toast 通知條（手機避開底部導覽列） */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed right-4 bottom-4 z-50 flex max-w-sm flex-col gap-2"
+          className="pointer-events-none fixed right-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] left-3 z-50 flex flex-col gap-2 md:right-4 md:bottom-4 md:left-auto md:max-w-sm"
         >
           {toasts.map((toast) => {
             const icon =

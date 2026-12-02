@@ -36,6 +36,9 @@ export interface RightInfoPanelProps {
   market: MarketType;
   quote?: QuoteItem | null;
   quotes?: QuoteItem[];
+  isMobile?: boolean;
+  mobileMode?: 'holdings' | 'info' | null;
+  onSelectSymbolMobile?: (symbol: string) => void;
   onSaveHolding?: (
     symbol: string,
     payload: { shares: number; avg_cost: number; input_unit?: 'lots' | 'shares'; note?: string }
@@ -49,6 +52,9 @@ export function RightInfoPanel({
   market,
   quote,
   quotes = [],
+  isMobile = false,
+  mobileMode = null,
+  onSelectSymbolMobile,
   onSaveHolding,
   onRemoveHolding,
   onPersistPreferences,
@@ -130,10 +136,21 @@ export function RightInfoPanel({
     );
   }, [symbol, parsedShares, parsedCost, quote?.price]);
 
+  const effectiveTab: 'fundamentals' | 'news' | 'holdings' =
+    isMobile && mobileMode === 'holdings'
+      ? 'holdings'
+      : isMobile && mobileMode === 'info'
+        ? activeRightTab === 'news'
+          ? 'news'
+          : 'fundamentals'
+        : activeRightTab;
+
+  const isInfoEnabled = Boolean(symbol) && (isMobile ? mobileMode === 'info' : rightPanelOpen);
+
   const fundamentalsQuery = useQuery({
     queryKey: ['fundamentals', symbol],
     queryFn: () => apiClient.getFundamentals(symbol),
-    enabled: Boolean(symbol) && rightPanelOpen,
+    enabled: isInfoEnabled,
     staleTime: 10 * 60 * 1000,
     retry: 1,
   });
@@ -141,18 +158,18 @@ export function RightInfoPanel({
   const newsQuery = useQuery({
     queryKey: ['news', symbol],
     queryFn: () => apiClient.getNews(symbol),
-    enabled: Boolean(symbol) && rightPanelOpen,
+    enabled: isInfoEnabled,
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
 
   const isRefreshing =
-    activeRightTab === 'fundamentals'
+    effectiveTab === 'fundamentals'
       ? fundamentalsQuery.isFetching
       : newsQuery.isFetching;
 
   const handleRefresh = () => {
-    if (activeRightTab === 'fundamentals') {
+    if (effectiveTab === 'fundamentals') {
       void fundamentalsQuery.refetch();
     } else {
       void newsQuery.refetch();
@@ -183,85 +200,109 @@ export function RightInfoPanel({
   const currencyPrefix =
     (f?.currency ?? (market === 'TW' ? 'TWD' : 'USD')) === 'TWD' ? 'NT$' : '$';
 
+  const isHiddenMobile = isMobile && mobileMode === null;
+
   return (
     <aside
       aria-label="基本面與財經新聞面板"
-      aria-hidden={!rightPanelOpen}
-      className={`shrink-0 border-[#E2E8F0] bg-white transition-all duration-200 dark:border-[#263142] dark:bg-[#111827] ${
-        rightPanelOpen
-          ? 'flex w-[340px] flex-col border-l opacity-100'
-          : 'w-0 overflow-hidden border-l-0 opacity-0 pointer-events-none'
-      }`}
+      aria-hidden={isMobile ? isHiddenMobile : !rightPanelOpen}
+      className={
+        isMobile
+          ? isHiddenMobile
+            ? 'hidden'
+            : 'flex w-full flex-1 flex-col overflow-hidden bg-white dark:bg-[#111827]'
+          : `shrink-0 border-[#E2E8F0] bg-white transition-all duration-200 dark:border-[#263142] dark:bg-[#111827] ${
+              rightPanelOpen
+                ? 'flex w-[340px] flex-col border-l opacity-100'
+                : 'w-0 overflow-hidden border-l-0 opacity-0 pointer-events-none'
+            }`
+      }
     >
       {/* 頂部分頁列 */}
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-3 dark:border-[#263142]">
-        <div
-          className="flex items-center gap-1 rounded-lg bg-[#F1F5F9] p-0.5 dark:bg-[#0B1120]"
-          role="tablist"
-          aria-label="右側資訊分頁"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeRightTab === 'fundamentals'}
-            onClick={() => setActiveRightTab('fundamentals')}
-            className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
-              activeRightTab === 'fundamentals'
-                ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
-            }`}
-          >
-            <BarChart3 className="h-3.5 w-3.5" />
-            <span>基本面</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeRightTab === 'news'}
-            onClick={() => setActiveRightTab('news')}
-            className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
-              activeRightTab === 'news'
-                ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
-            }`}
-          >
-            <Newspaper className="h-3.5 w-3.5" />
-            <span>新聞</span>
-            {newsItems.length > 0 && (
-              <span className="font-num rounded-full bg-[#2563EB]/12 px-1.5 py-[1px] text-[10px] font-semibold text-[#2563EB] dark:bg-[#38BDF8]/15 dark:text-[#38BDF8]">
-                {newsItems.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeRightTab === 'holdings'}
-            onClick={() => setActiveRightTab('holdings')}
-            className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
-              activeRightTab === 'holdings'
-                ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
-            }`}
-          >
-            <Briefcase className="h-3.5 w-3.5" />
-            <span>庫存</span>
+        {isMobile && mobileMode === 'holdings' ? (
+          <div className="flex items-center gap-2">
+            <Briefcase className="h-4 w-4 text-amber-500" />
+            <span className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+              我的庫存管理
+            </span>
             {portfolioSummary.totalCount > 0 && (
-              <span className="font-num rounded-full bg-amber-500/15 px-1.5 py-[1px] text-[10px] font-semibold text-amber-700 dark:bg-amber-400/20 dark:text-amber-300">
-                {portfolioSummary.totalCount}
+              <span className="font-num rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-400/20 dark:text-amber-300">
+                {portfolioSummary.totalCount} 檔
               </span>
             )}
-          </button>
-        </div>
+          </div>
+        ) : (
+          <div
+            className="flex items-center gap-1 rounded-lg bg-[#F1F5F9] p-0.5 dark:bg-[#0B1120]"
+            role="tablist"
+            aria-label="右側資訊分頁"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === 'fundamentals'}
+              onClick={() => setActiveRightTab('fundamentals')}
+              className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                effectiveTab === 'fundamentals'
+                  ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
+                  : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span>基本面</span>
+            </button>
 
-        {activeRightTab !== 'holdings' && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === 'news'}
+              onClick={() => setActiveRightTab('news')}
+              className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                effectiveTab === 'news'
+                  ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
+                  : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
+              }`}
+            >
+              <Newspaper className="h-3.5 w-3.5" />
+              <span>新聞</span>
+              {newsItems.length > 0 && (
+                <span className="font-num rounded-full bg-[#2563EB]/12 px-1.5 py-[1px] text-[10px] font-semibold text-[#2563EB] dark:bg-[#38BDF8]/15 dark:text-[#38BDF8]">
+                  {newsItems.length}
+                </span>
+              )}
+            </button>
+
+            {!isMobile && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'holdings'}
+                onClick={() => setActiveRightTab('holdings')}
+                className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
+                  effectiveTab === 'holdings'
+                    ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
+                    : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
+                }`}
+              >
+                <Briefcase className="h-3.5 w-3.5" />
+                <span>庫存</span>
+                {portfolioSummary.totalCount > 0 && (
+                  <span className="font-num rounded-full bg-amber-500/15 px-1.5 py-[1px] text-[10px] font-semibold text-amber-700 dark:bg-amber-400/20 dark:text-amber-300">
+                    {portfolioSummary.totalCount}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        )}
+
+        {effectiveTab !== 'holdings' && (
           <button
             type="button"
             onClick={handleRefresh}
             disabled={isRefreshing}
-            title={activeRightTab === 'fundamentals' ? '重新整理基本面' : '重新整理新聞'}
+            title={effectiveTab === 'fundamentals' ? '重新整理基本面' : '重新整理新聞'}
             aria-label="重新整理目前分頁"
             className="cursor-pointer rounded-lg p-1.5 text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
           >
@@ -272,7 +313,7 @@ export function RightInfoPanel({
 
       {/* 內容捲動區 */}
       <div className="flex-1 overflow-y-auto p-3.5">
-        {activeRightTab === 'holdings' ? (
+        {effectiveTab === 'holdings' ? (
           /* ================= 我的庫存分頁 ================= */
           <div className="space-y-3.5">
             {/* 1. 目前選中標的庫存設定卡 */}
@@ -521,7 +562,12 @@ export function RightInfoPanel({
                       <button
                         key={entry.holding.symbol}
                         type="button"
-                        onClick={() => setSelectedSymbol(entry.holding.symbol)}
+                        onClick={() => {
+                          setSelectedSymbol(entry.holding.symbol);
+                          if (isMobile) {
+                            onSelectSymbolMobile?.(entry.holding.symbol);
+                          }
+                        }}
                         className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border p-2 text-left transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
                           isCurrent
                             ? 'border-[#2563EB]/40 bg-[#2563EB]/8 dark:border-[#38BDF8]/40 dark:bg-[#38BDF8]/10'
@@ -564,7 +610,7 @@ export function RightInfoPanel({
               </div>
             )}
           </div>
-        ) : activeRightTab === 'fundamentals' ? (
+        ) : effectiveTab === 'fundamentals' ? (
           /* ================= 基本面分頁 ================= */
           fundamentalsQuery.isLoading ? (
             <div className="space-y-3" aria-label="載入基本面中">

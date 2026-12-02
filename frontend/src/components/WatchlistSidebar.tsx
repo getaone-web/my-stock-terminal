@@ -47,6 +47,9 @@ import {
 
 export interface WatchlistSidebarProps {
   isWatchlistLoading?: boolean;
+  isMobile?: boolean;
+  isVisibleOnMobile?: boolean;
+  onSelectSymbolMobile?: (symbol: string) => void;
   onAddSymbol: (item: SearchResultItem) => void;
   onRemoveSymbol: (symbol: string) => void;
   onQuotesUpdate?: (data: QuotesResponse | undefined, isLoading: boolean) => void;
@@ -66,6 +69,9 @@ const MARKET_FILTER_OPTIONS: { value: 'ALL' | 'HOLDINGS' | MarketType; label: st
 
 export function WatchlistSidebar({
   isWatchlistLoading = false,
+  isMobile = false,
+  isVisibleOnMobile = true,
+  onSelectSymbolMobile,
   onAddSymbol,
   onRemoveSymbol,
   onQuotesUpdate,
@@ -246,6 +252,9 @@ export function WatchlistSidebar({
     } else {
       onAddSymbol(result);
     }
+    if (isMobile) {
+      onSelectSymbolMobile?.(result.symbol);
+    }
     setSearchInput('');
     setDebouncedQuery('');
     setDropdownOpen(false);
@@ -384,7 +393,7 @@ export function WatchlistSidebar({
     }, 60);
   };
 
-  if (leftPanelCompact) {
+  if (leftPanelCompact && !isMobile) {
     return (
       <aside
         aria-label="自選股極窄清單面板"
@@ -588,7 +597,13 @@ export function WatchlistSidebar({
   return (
     <aside
       aria-label="自選股清單面板"
-      className="flex w-[280px] shrink-0 flex-col border-r border-[#E2E8F0] bg-white transition-all duration-200 dark:border-[#263142] dark:bg-[#111827]"
+      className={
+        isMobile
+          ? isVisibleOnMobile
+            ? 'flex w-full flex-1 flex-col bg-white dark:bg-[#111827]'
+            : 'hidden'
+          : 'flex w-[280px] shrink-0 flex-col border-r border-[#E2E8F0] bg-white transition-all duration-200 dark:border-[#263142] dark:bg-[#111827]'
+      }
     >
       {/* 頂部即時搜尋框 */}
       <div
@@ -613,7 +628,7 @@ export function WatchlistSidebar({
             onKeyDown={handleSearchKeyDown}
             placeholder="搜尋 2330、台積、8299、NVDA..."
             aria-label="搜尋台美股代碼或名稱"
-            className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] py-1.5 pr-8 pl-8 text-xs text-[#0F172A] placeholder:text-[#94A3B8] transition-all duration-200 focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25 dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#38BDF8] dark:focus:bg-[#0B1120] dark:focus:ring-[#38BDF8]/25"
+            className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] py-2 pr-8 pl-8 text-sm text-[#0F172A] placeholder:text-[#94A3B8] transition-all duration-200 focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/25 md:py-1.5 md:text-xs dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B] dark:focus:border-[#38BDF8] dark:focus:bg-[#0B1120] dark:focus:ring-[#38BDF8]/25"
           />
           {searchInput && (
             <button
@@ -891,7 +906,7 @@ export function WatchlistSidebar({
               onClick={() => handleToggleCompact(true)}
               title="縮小為極窄自選股條"
               aria-label="縮小為極窄自選股條"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
+              className="hidden h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-all duration-200 hover:bg-[#F1F5F9] hover:text-[#0F172A] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] md:flex dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC] dark:focus-visible:ring-[#38BDF8]"
             >
               <PanelLeftClose className="h-3.5 w-3.5" />
             </button>
@@ -996,16 +1011,24 @@ export function WatchlistSidebar({
                   role="button"
                   tabIndex={0}
                   onClick={() => {
-                    if (!isReorderMode) setSelectedSymbol(item.symbol);
+                    if (!isReorderMode) {
+                      setSelectedSymbol(item.symbol);
+                      if (isMobile) {
+                        onSelectSymbolMobile?.(item.symbol);
+                      }
+                    }
                   }}
                   onKeyDown={(e) => {
                     if (!isReorderMode && (e.key === 'Enter' || e.key === ' ')) {
                       e.preventDefault();
                       setSelectedSymbol(item.symbol);
+                      if (isMobile) {
+                        onSelectSymbolMobile?.(item.symbol);
+                      }
                     }
                   }}
-                  className={`relative flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#38BDF8] ${
-                    isReorderMode ? 'pr-3' : 'pr-8'
+                  className={`relative flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-3 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB] md:py-2.5 dark:focus-visible:ring-[#38BDF8] ${
+                    isReorderMode || isMobile ? 'pr-3' : 'pr-8'
                   } ${
                     isSelected && !isReorderMode
                       ? 'bg-[#2563EB]/8 dark:bg-[#38BDF8]/10'
@@ -1143,6 +1166,18 @@ export function WatchlistSidebar({
                         className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#E2E8F0] bg-white text-[#475569] transition-all duration-150 hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-35 dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]"
                       >
                         <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveSymbol(item.symbol);
+                        }}
+                        title={`從自選股移除 ${item.symbol}`}
+                        aria-label={`從自選股移除 ${item.symbol}`}
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-600 transition-all duration-150 hover:bg-rose-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   ) : (
