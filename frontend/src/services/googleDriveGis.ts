@@ -239,42 +239,24 @@ async function ensureGisLoaded(): Promise<void> {
   });
 }
 
-export async function authenticateGisDrive(clientIdOverride?: string): Promise<SyncAuthResponse> {
-  if (clientIdOverride !== undefined) {
-    saveStoredGoogleClientId(clientIdOverride);
-  }
-  const clientId = getStoredGoogleClientId();
-  if (!clientId) {
-    throw new Error('請先輸入您的 Google OAuth Client ID。');
-  }
+export function isIosStandalonePwa(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIosDevice =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!isIosDevice) return false;
 
-  await ensureGisLoaded();
+  const navStandalone = Boolean(
+    (navigator as Navigator & { standalone?: boolean }).standalone
+  );
+  const displayStandalone =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(display-mode: standalone)').matches;
+  return navStandalone || displayStandalone;
+}
 
-  const tokenResp = await new Promise<GoogleTokenResponse>((resolve, reject) => {
-    const oauth2 = window.google?.accounts?.oauth2;
-    if (!oauth2) {
-      reject(new Error('Google OAuth2 用戶端尚未就緒。'));
-      return;
-    }
-
-    const tokenClient = oauth2.initTokenClient({
-      client_id: clientId,
-      scope: DRIVE_SCOPE,
-      callback: (resp) => {
-        if (resp.error) {
-          reject(new Error(resp.error_description || resp.error));
-          return;
-        }
-        resolve(resp);
-      },
-      error_callback: (err) => {
-        reject(new Error(err.message || err.type || '使用者取消了 Google 登入授權。'));
-      },
-    });
-
-    tokenClient.requestAccessToken({ prompt: 'consent' });
-  });
-
+function saveGisTokenResult(tokenResp: GoogleTokenResponse): SyncAuthResponse {
   if (!tokenResp.access_token) {
     throw new Error('未取得 Google 存取權杖。');
   }
@@ -290,6 +272,75 @@ export async function authenticateGisDrive(clientIdOverride?: string): Promise<S
     message: '已成功連結 Google 雲端硬碟！',
     status: getGisSyncStatus(),
   };
+}
+
+function requestGisTokenInteractive(clientId: string): Promise<SyncAuthResponse> {
+  return new Promise<SyncAuthResponse>((resolve, reject) => {
+    const oauth2 = window.google?.accounts?.oauth2;
+    if (!oauth2) {
+      reject(new Error('Google OAuth2 用戶端尚未就緒，請稍後再試。'));
+      return;
+    }
+
+    const tokenClient = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: DRIVE_SCOPE,
+      callback: (resp) => {
+        if (resp.error) {
+          reject(new Error(resp.error_description || resp.error));
+          return;
+        }
+        try {
+          resolve(saveGisTokenResult(resp));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('儲存 Google 授權失敗。'));
+        }
+      },
+      error_callback: (err) => {
+        if (err.type === 'popup_failed_to_open') {
+          reject(
+            new Error(
+              '瀏覽器封鎖了 Google 登入彈窗，請在 Safari 設定允許「彈出式視窗」後再試一次。'
+            )
+          );
+          return;
+        }
+        if (err.type === 'popup_closed') {
+          reject(new Error('已關閉 Google 登入視窗，尚未完成授權。'));
+          return;
+        }
+        reject(new Error(err.message || err.type || '使用者取消了 Google 登入授權。'));
+      },
+    });
+
+    tokenClient.requestAccessToken({ prompt: 'consent' });
+  });
+}
+
+export function authenticateGisDrive(clientIdOverride?: string): Promise<SyncAuthResponse> {
+  if (clientIdOverride !== undefined) {
+    saveStoredGoogleClientId(clientIdOverride);
+  }
+
+  if (isIosStandalonePwa()) {
+    return Promise.reject(
+      new Error(
+        '偵測到目前以舊版 iPhone 獨立桌面模式開啟，iOS 系統會封鎖此模式的 Google 登入授權。請刪除此桌面捷徑後，從 Safari 重新點「分享 → 加入主畫面」即可正常登入。'
+      )
+    );
+  }
+
+  const clientId = getStoredGoogleClientId();
+  if (!clientId) {
+    return Promise.reject(new Error('請先輸入您的 Google OAuth Client ID。'));
+  }
+
+  // 若 GIS 腳本已載入，直接於同步點擊事件堆疊中呼出授權彈窗，避免被 Mobile Safari 擋下
+  if (window.google?.accounts?.oauth2) {
+    return requestGisTokenInteractive(clientId);
+  }
+
+  return ensureGisLoaded().then(() => requestGisTokenInteractive(clientId));
 }
 
 async function driveFetch(pathOrUrl: string, init?: RequestInit): Promise<Response> {

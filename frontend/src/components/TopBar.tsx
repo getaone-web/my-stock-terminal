@@ -10,6 +10,7 @@ import {
   Cloud,
   CloudOff,
   Copy,
+  ExternalLink,
   FolderOpen,
   KeyRound,
   Moon,
@@ -27,6 +28,7 @@ import {
 import { CLOUDFLARE_WORKER_SOURCE } from '../constants/cloudflareWorkerTemplate';
 import {
   getStoredGoogleClientId,
+  isIosStandalonePwa,
   saveStoredGoogleClientId,
 } from '../services/googleDriveGis';
 import { normalizeWorkerUrl, testWorkerHealth } from '../services/workerConfig';
@@ -358,10 +360,13 @@ export function TopBar({
   };
 
   if (isMobile) {
+    const iosStandalone = isIosStandalonePwa();
+
     return (
       <>
-        <header className="relative z-40 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 pt-[env(safe-area-inset-top)] dark:border-[#263142] dark:bg-[#111827]">
-          {/* 左側：目前標的膠囊按鈕（點擊快速回自選切換標的） */}
+        <header className="relative z-40 shrink-0 border-b border-[#E2E8F0] bg-white pt-[env(safe-area-inset-top)] dark:border-[#263142] dark:bg-[#111827]">
+          <div className="flex h-14 items-center justify-between gap-2 px-3">
+            {/* 左側：目前標的膠囊按鈕（點擊快速回自選切換標的） */}
           <button
             type="button"
             onClick={() => onOpenWatchlistTab?.()}
@@ -450,6 +455,7 @@ export function TopBar({
                 />
               ) : null}
             </button>
+          </div>
           </div>
         </header>
 
@@ -623,6 +629,26 @@ export function TopBar({
                     </button>
                   )}
 
+                  {iosStandalone && (
+                    <div className="mt-2.5 rounded-lg border border-amber-500/40 bg-amber-500/12 p-2.5 text-[11px] leading-relaxed text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200">
+                      <div className="font-semibold">
+                        偵測到舊版 iPhone 獨立桌面模式
+                      </div>
+                      <p className="mt-0.5">
+                        iOS 會封鎖此模式的 Google 登入與雲端硬碟權限。請長按刪除桌面舊圖示，再用 Safari 重新點「分享 → 加入主畫面」，新版捷徑即可正常登入。
+                      </p>
+                      <a
+                        href={typeof window !== 'undefined' ? window.location.href : './'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-2 inline-flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-amber-600 dark:text-[#0B1120]"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>改在 Safari 開啟並登入</span>
+                      </a>
+                    </div>
+                  )}
+
                   <div className="mt-2.5">
                     {syncStatus?.authenticated && effectiveSyncState !== 'auth_expired' ? (
                       <button
@@ -758,10 +784,10 @@ export function TopBar({
                   <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#38BDF8]" />
                   <div>
                     <div className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                      安裝為手機桌面 App（全螢幕看盤）
+                      加入手機主畫面（一鍵快速看盤）
                     </div>
                     <p className="mt-0.5">
-                      iPhone Safari 點下方「分享 → 加入主畫面」，或 Android Chrome 點右上「⋮ → 加到主畫面」，開啟即可隱藏網址列全螢幕看盤。
+                      iPhone Safari 點下方「分享 → 加入主畫面」可建立桌面捷徑，點擊將直接以 Safari 開啟，完整支援 Google 雲端硬碟同步且不遮擋動態島。
                     </p>
                   </div>
                 </section>

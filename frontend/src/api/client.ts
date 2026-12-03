@@ -169,7 +169,7 @@ export const apiClient = {
     return getGisSyncStatus();
   },
 
-  authenticateGoogleDrive: async (): Promise<SyncAuthResponse> => {
+  authenticateGoogleDrive: (): Promise<SyncAuthResponse> => {
     return authenticateGisDrive();
   },
 

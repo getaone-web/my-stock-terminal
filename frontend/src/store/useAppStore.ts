@@ -99,6 +99,13 @@ const DEFAULT_ENABLED_INDICATORS: Record<string, ActiveIndicatorConfig> = {
   kd: { id: 'kd', enabled: false, params: { period: 9, k_smooth: 3, d_smooth: 3 } },
 };
 
+function syncThemeColorMeta(theme: ThemeType): void {
+  if (typeof document === 'undefined') return;
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', theme === 'dark' ? '#111827' : '#FFFFFF');
+}
+
 export const useAppStore = create<AppStore>((set, get) => ({
   theme: 'dark',
   colorMode: 'by_market',
@@ -129,6 +136,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setTheme: (theme) => {
     if (typeof document !== 'undefined') {
       document.documentElement.classList.toggle('dark', theme === 'dark');
+      syncThemeColorMeta(theme);
     }
     set({ theme });
   },
@@ -155,6 +163,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (prefs) {
       if (typeof document !== 'undefined') {
         document.documentElement.classList.toggle('dark', prefs.theme === 'dark');
+        syncThemeColorMeta(prefs.theme);
       }
       if (prefs.proxy_worker_url !== undefined) {
         saveStoredWorkerUrl(prefs.proxy_worker_url);

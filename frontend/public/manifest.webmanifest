@@ -2,7 +2,7 @@
   "name": "StockPulse｜台美股個人看盤系統",
   "short_name": "StockPulse",
   "start_url": "./",
-  "display": "standalone",
+  "display": "browser",
   "background_color": "#0B1120",
   "theme_color": "#0B1120",
   "icons": [
