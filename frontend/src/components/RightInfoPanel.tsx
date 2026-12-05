@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   BarChart3,
@@ -145,6 +145,9 @@ export function RightInfoPanel({
           : 'fundamentals'
         : activeRightTab;
 
+  const queryClient = useQueryClient();
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+
   const isInfoEnabled = Boolean(symbol) && (isMobile ? mobileMode === 'info' : rightPanelOpen);
 
   const fundamentalsQuery = useQuery({
@@ -165,12 +168,21 @@ export function RightInfoPanel({
 
   const isRefreshing =
     effectiveTab === 'fundamentals'
-      ? fundamentalsQuery.isFetching
+      ? isManualRefreshing || fundamentalsQuery.isFetching
       : newsQuery.isFetching;
 
-  const handleRefresh = () => {
+  const handleRefresh = async () => {
     if (effectiveTab === 'fundamentals') {
-      void fundamentalsQuery.refetch();
+      if (!symbol) return;
+      setIsManualRefreshing(true);
+      try {
+        const fresh = await apiClient.getFundamentals(symbol, { forceRefresh: true });
+        queryClient.setQueryData(['fundamentals', symbol], fresh);
+      } catch {
+        await fundamentalsQuery.refetch();
+      } finally {
+        setIsManualRefreshing(false);
+      }
     } else {
       void newsQuery.refetch();
     }
@@ -663,7 +675,9 @@ export function RightInfoPanel({
                   </div>
                   <div className="font-num mt-1.5 text-right text-lg font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                     {f?.eps !== null && f?.eps !== undefined
-                      ? formatMetricNumber(f.eps, 2, `${currencyPrefix} `)
+                      ? f.eps < 0
+                        ? `-${currencyPrefix}${formatMetricNumber(Math.abs(f.eps), 2)}`
+                        : formatMetricNumber(f.eps, 2, `${currencyPrefix} `)
                       : '—'}
                   </div>
                 </div>

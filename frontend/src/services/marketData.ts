@@ -32,7 +32,8 @@ const TTL_LIVE_BAR_OPEN = 8;
 const TTL_LIVE_BAR_POST_CLOSE = 300;
 const TTL_HIST_DAILY_OPEN = 1800;
 const TTL_HIST_DAILY_CLOSED = 43200;
-const TTL_FUNDAMENTALS = 86400;
+const TTL_FUNDAMENTALS = 21600;
+const TTL_FUNDAMENTALS_EMPTY = 120;
 const TTL_NEWS = 900;
 
 interface YahooChartResponse {
@@ -1461,8 +1462,184 @@ export async function getOHLCVPure(
 }
 
 // ========================
-// 3. 基本面數據（FinMind 直連 + Yahoo + 52 週 K 線計算）
+// 3. 基本面數據（TradingView Scanner 直連主引擎 + FinMind 台股互補 + 52 週 K 線備援）
 // ========================
+
+const TV_FUNDAMENTAL_COLUMNS = [
+  'name',
+  'type',
+  'price_earnings_ttm',
+  'earnings_per_share_diluted_ttm',
+  'earnings_per_share_basic_ttm',
+  'earnings_per_share_forecast_next_fy',
+  'market_cap_basic',
+  'total_revenue_yoy_growth_ttm',
+  'total_revenue_yoy_growth_fq',
+  'dividends_yield_current',
+  'price_52_week_high',
+  'price_52_week_low',
+  'sector',
+  'industry',
+  'currency',
+  'close',
+] as const;
+
+export interface ParsedTvFundamentals {
+  peRatio: number | null;
+  forwardPe: number | null;
+  eps: number | null;
+  marketCap: number | null;
+  revenueGrowth: number | null;
+  dividendYield: number | null;
+  high52: number | null;
+  low52: number | null;
+  sector: string | null;
+  industry: string | null;
+  currency: string;
+}
+
+export function parseTradingViewFundamentalsRow(
+  cols: Array<unknown>,
+  market: MarketType
+): ParsedTvFundamentals {
+  const peRaw = toFinite(cols[2]);
+  const peRatio = peRaw !== null && peRaw > 0 ? peRaw : null;
+
+  // 保留負數 EPS（虧損公司亦需真實呈現）
+  const eps = toFinite(cols[3]) ?? toFinite(cols[4]);
+
+  const epsFwd = toFinite(cols[5]);
+  const closePx = toFinite(cols[15]);
+  const forwardPe =
+    epsFwd !== null && epsFwd > 0 && closePx !== null && closePx > 0
+      ? Number((closePx / epsFwd).toFixed(2))
+      : null;
+
+  const capRaw = toFinite(cols[6]);
+  const marketCap = capRaw !== null && capRaw > 0 ? capRaw : null;
+
+  // TradingView 回傳百分比數值（例如 93.33 代表 +93.33%），需轉為小數供 formatPercent(isDecimal: true) 使用
+  const revRaw = toFinite(cols[7]) ?? toFinite(cols[8]);
+  const revenueGrowth = revRaw !== null ? Number((revRaw / 100).toFixed(4)) : null;
+
+  const divRaw = toFinite(cols[9]);
+  const dividendYield =
+    divRaw !== null && divRaw >= 0 ? Number((divRaw / 100).toFixed(6)) : null;
+
+  const high52Raw = toFinite(cols[10]);
+  const low52Raw = toFinite(cols[11]);
+  const high52 = high52Raw !== null && high52Raw > 0 ? high52Raw : null;
+  const low52 = low52Raw !== null && low52Raw > 0 ? low52Raw : null;
+
+  const sector = typeof cols[12] === 'string' && cols[12].trim() ? cols[12].trim() : null;
+  const industry = typeof cols[13] === 'string' && cols[13].trim() ? cols[13].trim() : null;
+  const currency =
+    typeof cols[14] === 'string' && cols[14].trim()
+      ? cols[14].trim().toUpperCase()
+      : market === 'TW'
+        ? 'TWD'
+        : 'USD';
+
+  return {
+    peRatio,
+    forwardPe,
+    eps,
+    marketCap,
+    revenueGrowth,
+    dividendYield,
+    high52,
+    low52,
+    sector,
+    industry,
+    currency,
+  };
+}
+
+async function fetchTradingViewFundamentals(
+  symbol: string,
+  market: MarketType
+): Promise<ParsedTvFundamentals | null> {
+  const norm = symbol.trim().toUpperCase();
+  const controller = new AbortController();
+  const timer = window.setTimeout(
+    () => controller.abort(new Error('TradingView 基本面逾時')),
+    4500
+  );
+
+  try {
+    if (market === 'TW') {
+      const stockId = stripTwSuffix(norm);
+      if (!stockId) return null;
+      const tickers = norm.endsWith('.TWO')
+        ? [`TPEX:${stockId}`, `TWSE:${stockId}`]
+        : [`TWSE:${stockId}`, `TPEX:${stockId}`];
+
+      const resp = await fetch('https://scanner.tradingview.com/taiwan/scan', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'text/plain;charset=UTF-8',
+        },
+        body: JSON.stringify({
+          symbols: { tickers },
+          columns: TV_FUNDAMENTAL_COLUMNS,
+        }),
+      });
+      if (!resp.ok) return null;
+      const json = (await resp.json()) as {
+        data?: Array<{ s?: string; d?: Array<unknown> }>;
+      };
+      const entries = json.data ?? [];
+      if (entries.length === 0) return null;
+      const preferredPrefix = norm.endsWith('.TWO') ? 'TPEX:' : 'TWSE:';
+      const matched =
+        entries.find((e) => String(e.s || '').toUpperCase().startsWith(preferredPrefix)) ??
+        entries[0];
+      if (!Array.isArray(matched?.d) || matched.d.length < TV_FUNDAMENTAL_COLUMNS.length) {
+        return null;
+      }
+      return parseTradingViewFundamentalsRow(matched.d, market);
+    }
+
+    // 美股：Yahoo 連字號類別股（如 BRK-B）轉為 TradingView 點號（BRK.B）
+    const tvName = /^[A-Z0-9]+-[A-Z]$/.test(norm) ? norm.replace('-', '.') : norm;
+    const resp = await fetch('https://scanner.tradingview.com/america/scan', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'text/plain;charset=UTF-8',
+      },
+      body: JSON.stringify({
+        filter: [{ left: 'name', operation: 'equal', right: tvName }],
+        columns: TV_FUNDAMENTAL_COLUMNS,
+        sort: { sortBy: 'market_cap_basic', sortOrder: 'desc' },
+        range: [0, 5],
+      }),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      data?: Array<{ s?: string; d?: Array<unknown> }>;
+    };
+    const entries = json.data ?? [];
+    if (entries.length === 0) return null;
+
+    const mainExchangeRe = /^(NASDAQ|NYSE|AMEX|ARCA):/;
+    const matched =
+      entries.find(
+        (e) =>
+          mainExchangeRe.test(String(e.s || '').toUpperCase()) &&
+          String(e.d?.[0] || '').toUpperCase() === tvName
+      ) ?? entries[0];
+    if (!Array.isArray(matched?.d) || matched.d.length < TV_FUNDAMENTAL_COLUMNS.length) {
+      return null;
+    }
+    return parseTradingViewFundamentalsRow(matched.d, market);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 async function fetchFinMindRevenueYoY(symbol: string): Promise<number | null> {
   try {
@@ -1560,14 +1737,22 @@ async function fetchFinMindEps(symbol: string): Promise<number | null> {
   }
 }
 
-export async function getFundamentalsPure(symbol: string): Promise<FundamentalData> {
+export async function getFundamentalsPure(
+  symbol: string,
+  options?: { forceRefresh?: boolean }
+): Promise<FundamentalData> {
   const norm = symbol.trim().toUpperCase();
   const market = detectMarket(norm);
-  const cacheKey = `fundamentals:${norm}`;
+  const cacheKey = `fundamentals_v2:${norm}`;
+  const forceRefresh = Boolean(options?.forceRefresh);
 
-  const fresh = getLocalCache<FundamentalData>(cacheKey, false);
-  if (fresh.data) {
-    return { ...fresh.data, stale: false };
+  if (forceRefresh) {
+    removeLocalCache(cacheKey);
+  } else {
+    const fresh = getLocalCache<FundamentalData>(cacheKey, false);
+    if (fresh.data) {
+      return { ...fresh.data, stale: false };
+    }
   }
 
   const localInfo = lookupLocalSymbolInfo(norm);
@@ -1582,82 +1767,120 @@ export async function getFundamentalsPure(symbol: string): Promise<FundamentalDa
   let low52: number | null = null;
   let sector: string | null = null;
   let industry: string | null = null;
-  const currency = market === 'TW' ? 'TWD' : 'USD';
+  let currency = market === 'TW' ? 'TWD' : 'USD';
   const name = localInfo.name;
-  let source = market === 'TW' ? 'finmind' : 'finmind+kline';
+  let source = market === 'TW' ? 'tradingview' : 'tradingview';
+  let gotTv = false;
   let gotAnyRemote = false;
 
-  // 1. 台股直接從 FinMind 取得 PE、殖利率、營收 YoY 與近四季 EPS
+  // 1. 主引擎（台美股共用）：瀏覽器直連 TradingView Scanner API 一次補齊 10 項核心基本面
+  const tvFund = await fetchTradingViewFundamentals(norm, market);
+  if (tvFund) {
+    gotTv = true;
+    gotAnyRemote = true;
+    peRatio = tvFund.peRatio;
+    forwardPe = tvFund.forwardPe;
+    eps = tvFund.eps;
+    marketCap = tvFund.marketCap;
+    revenueGrowth = tvFund.revenueGrowth;
+    dividendYield = tvFund.dividendYield;
+    high52 = tvFund.high52;
+    low52 = tvFund.low52;
+    sector = tvFund.sector;
+    industry = tvFund.industry;
+    currency = tvFund.currency;
+  }
+
+  // 2. 台股缺欄互補：僅當 TradingView 缺漏 PE / EPS / 營收 YoY / 殖利率時才向 FinMind 補齊
   if (market === 'TW') {
-    const [fmRev, fmPer, fmEps] = await Promise.all([
-      fetchFinMindRevenueYoY(norm),
-      fetchFinMindPER(norm),
-      fetchFinMindEps(norm),
-    ]);
-    if (fmRev !== null) {
-      revenueGrowth = fmRev;
-      gotAnyRemote = true;
-    }
-    if (fmPer.pe !== null) {
-      peRatio = fmPer.pe;
-      gotAnyRemote = true;
-    }
-    if (fmPer.divYield !== null) {
-      dividendYield = fmPer.divYield;
-      gotAnyRemote = true;
-    }
-    if (fmEps !== null) {
-      eps = fmEps;
-      gotAnyRemote = true;
+    const needRev = revenueGrowth === null;
+    const needPer = peRatio === null || dividendYield === null;
+    const needEps = eps === null;
+    if (needRev || needPer || needEps) {
+      const [fmRev, fmPer, fmEps] = await Promise.all([
+        needRev ? fetchFinMindRevenueYoY(norm) : Promise.resolve(null),
+        needPer ? fetchFinMindPER(norm) : Promise.resolve({ pe: null, divYield: null }),
+        needEps ? fetchFinMindEps(norm) : Promise.resolve(null),
+      ]);
+      let filledByFinMind = false;
+      if (fmRev !== null) {
+        revenueGrowth = fmRev;
+        filledByFinMind = true;
+      }
+      if (peRatio === null && fmPer.pe !== null) {
+        peRatio = fmPer.pe;
+        filledByFinMind = true;
+      }
+      if (dividendYield === null && fmPer.divYield !== null) {
+        dividendYield = fmPer.divYield;
+        filledByFinMind = true;
+      }
+      if (eps === null && fmEps !== null) {
+        eps = fmEps;
+        filledByFinMind = true;
+      }
+      if (filledByFinMind) {
+        gotAnyRemote = true;
+        source = gotTv ? 'tradingview+finmind' : 'finmind';
+      }
     }
   }
 
-  // 2. 由近 1 年 K 線補算精準 52 週最高／最低價（免依賴易被擋的 Yahoo quoteSummary）
-  try {
-    const oneYearRes = await getOHLCVPure(norm, '1d', '1y');
-    const cutoff = new Date(Date.now() - 365 * 86400 * 1000).toISOString().slice(0, 10);
-    const yearBars = oneYearRes.bars.filter((b) => b.time >= cutoff);
-    if (yearBars.length > 0) {
-      gotAnyRemote = true;
-      high52 = Math.max(...yearBars.map((b) => b.high));
-      low52 = Math.min(...yearBars.map((b) => b.low));
+  // 3. 52 週高低備援：僅在主引擎缺漏時由近 1 年 K 線補算
+  if (high52 === null || low52 === null) {
+    try {
+      const oneYearRes = await getOHLCVPure(norm, '1d', '1y');
+      const cutoff = new Date(Date.now() - 365 * 86400 * 1000).toISOString().slice(0, 10);
+      const yearBars = oneYearRes.bars.filter((b) => b.time >= cutoff);
+      if (yearBars.length > 0) {
+        gotAnyRemote = true;
+        high52 = high52 ?? Math.max(...yearBars.map((b) => b.high));
+        low52 = low52 ?? Math.min(...yearBars.map((b) => b.low));
+        if (!gotTv && source === 'tradingview') {
+          source = 'kline';
+        }
+      }
+    } catch {
+      // 忽略
     }
-  } catch {
-    // 忽略
   }
 
-  // 3. 嘗試透過 Yahoo quoteSummary 補齊市值、Forward PE、產業別（特別是美股）
-  try {
-    const qsUrl = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
-      norm
-    )}?modules=summaryDetail,defaultKeyStatistics,financialData,price,assetProfile`;
-    const { data } = await fetchJsonWithCorsFallback<{
-      quoteSummary?: { result?: Array<Record<string, Record<string, unknown>>> };
-    }>(qsUrl, { timeoutMs: 3500 });
-    const res = data.quoteSummary?.result?.[0];
-    if (res) {
-      gotAnyRemote = true;
-      source = market === 'TW' ? 'yahoo+finmind' : 'yahoo-finance';
-      const sd = res.summaryDetail ?? {};
-      const ks = res.defaultKeyStatistics ?? {};
-      const fd = res.financialData ?? {};
-      const pr = res.price ?? {};
-      const ap = res.assetProfile ?? {};
+  // 4. 最後退路：僅當 4 大核心指標全部仍為 null 時，才嘗試 Yahoo quoteSummary
+  const hasCoreMetrics =
+    peRatio !== null || eps !== null || marketCap !== null || revenueGrowth !== null;
+  if (!hasCoreMetrics) {
+    try {
+      const qsUrl = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
+        norm
+      )}?modules=summaryDetail,defaultKeyStatistics,financialData,price,assetProfile`;
+      const { data } = await fetchJsonWithCorsFallback<{
+        quoteSummary?: { result?: Array<Record<string, Record<string, unknown>>> };
+      }>(qsUrl, { timeoutMs: 3500 });
+      const res = data.quoteSummary?.result?.[0];
+      if (res) {
+        gotAnyRemote = true;
+        source = market === 'TW' && gotTv ? 'tradingview+yahoo' : 'yahoo-finance';
+        const sd = res.summaryDetail ?? {};
+        const ks = res.defaultKeyStatistics ?? {};
+        const fd = res.financialData ?? {};
+        const pr = res.price ?? {};
+        const ap = res.assetProfile ?? {};
 
-      peRatio = peRatio ?? toFinite(sd.trailingPE);
-      forwardPe = toFinite(sd.forwardPE) ?? toFinite(ks.forwardPE);
-      eps = eps ?? toFinite(ks.trailingEps);
-      marketCap = toFinite(pr.marketCap) ?? toFinite(sd.marketCap);
-      revenueGrowth = revenueGrowth ?? toFinite(fd.revenueGrowth);
-      dividendYield =
-        dividendYield ?? toFinite(sd.trailingAnnualDividendYield) ?? toFinite(sd.dividendYield);
-      high52 = high52 ?? toFinite(sd.fiftyTwoWeekHigh);
-      low52 = low52 ?? toFinite(sd.fiftyTwoWeekLow);
-      sector = typeof ap.sector === 'string' ? ap.sector : null;
-      industry = typeof ap.industry === 'string' ? ap.industry : null;
+        peRatio = peRatio ?? toFinite(sd.trailingPE);
+        forwardPe = forwardPe ?? toFinite(sd.forwardPE) ?? toFinite(ks.forwardPE);
+        eps = eps ?? toFinite(ks.trailingEps);
+        marketCap = marketCap ?? toFinite(pr.marketCap) ?? toFinite(sd.marketCap);
+        revenueGrowth = revenueGrowth ?? toFinite(fd.revenueGrowth);
+        dividendYield =
+          dividendYield ?? toFinite(sd.trailingAnnualDividendYield) ?? toFinite(sd.dividendYield);
+        high52 = high52 ?? toFinite(sd.fiftyTwoWeekHigh);
+        low52 = low52 ?? toFinite(sd.fiftyTwoWeekLow);
+        sector = sector ?? (typeof ap.sector === 'string' ? ap.sector : null);
+        industry = industry ?? (typeof ap.industry === 'string' ? ap.industry : null);
+      }
+    } catch {
+      // Yahoo 失敗時仍保留既有保底資料
     }
-  } catch {
-    // 若 Yahoo quoteSummary 回 401，已有 FinMind 與 52 週 K 線數據保底，不卡住載入
   }
 
   if (!gotAnyRemote) {
@@ -1687,8 +1910,17 @@ export async function getFundamentalsPure(symbol: string): Promise<FundamentalDa
     cached_at: null,
   };
 
-  if (gotAnyRemote) {
+  const finalHasCore =
+    payload.pe_ratio !== null ||
+    payload.eps !== null ||
+    payload.market_cap !== null ||
+    payload.revenue_growth !== null;
+
+  if (finalHasCore) {
     setLocalCache(cacheKey, payload, TTL_FUNDAMENTALS);
+  } else if (gotAnyRemote) {
+    // 僅取得 52 週或 ETF 基礎資料時，僅短暫快取 2 分鐘，避免鎖死缺值畫面
+    setLocalCache(cacheKey, payload, TTL_FUNDAMENTALS_EMPTY);
   }
   return payload;
 }

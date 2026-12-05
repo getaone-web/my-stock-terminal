@@ -65,8 +65,11 @@ export const apiClient = {
     return getOHLCVPure(symbol, timeframe, period, options);
   },
 
-  getFundamentals: async (symbol: string): Promise<FundamentalData> => {
-    return getFundamentalsPure(symbol);
+  getFundamentals: async (
+    symbol: string,
+    options?: { forceRefresh?: boolean }
+  ): Promise<FundamentalData> => {
+    return getFundamentalsPure(symbol, options);
   },
 
   getNews: async (symbol: string): Promise<NewsResponse> => {
