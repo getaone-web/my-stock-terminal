@@ -1,4 +1,9 @@
 import { create } from 'zustand';
+import {
+  getStoredGeminiApiKey,
+  getStoredGeminiModel,
+  type GeminiModelId,
+} from '../services/geminiAi';
 import { markLocalStateDirty } from '../services/googleDriveGis';
 import { getIndicatorsLocal, saveIndicatorsLocal } from '../services/localState';
 import { getStoredWorkerUrl, saveStoredWorkerUrl } from '../services/workerConfig';
@@ -54,6 +59,14 @@ interface AppStore {
   // 行動端分頁狀態（預設開啟自選股清單）
   mobileTab: MobileTabType;
   setMobileTab: (tab: MobileTabType) => void;
+
+  // Gemini AI 診斷設定狀態（僅存於本機 localStorage，不同步至雲端）
+  hasGeminiApiKey: boolean;
+  geminiModel: GeminiModelId;
+  aiSettingsModalOpen: boolean;
+  setHasGeminiApiKey: (has: boolean) => void;
+  setGeminiModel: (model: GeminiModelId) => void;
+  setAiSettingsModalOpen: (open: boolean) => void;
 
   // Actions
   setTheme: (theme: ThemeType) => void;
@@ -132,6 +145,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
   activeConflict: null,
   mobileTab: 'watchlist',
   setMobileTab: (mobileTab) => set({ mobileTab }),
+  hasGeminiApiKey: Boolean(getStoredGeminiApiKey()),
+  geminiModel: getStoredGeminiModel(),
+  aiSettingsModalOpen: false,
+  setHasGeminiApiKey: (hasGeminiApiKey) => set({ hasGeminiApiKey }),
+  setGeminiModel: (geminiModel) => set({ geminiModel }),
+  setAiSettingsModalOpen: (aiSettingsModalOpen) => set({ aiSettingsModalOpen }),
 
   setTheme: (theme) => {
     if (typeof document !== 'undefined') {

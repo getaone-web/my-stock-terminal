@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from './api/client';
+import { AiSettingsModal } from './components/AiSettingsModal';
 import { ChartWorkspace } from './components/ChartWorkspace';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { RightInfoPanel } from './components/RightInfoPanel';
@@ -706,6 +707,9 @@ export default function App() {
         onClose={() => setActiveConflict(null)}
         onResolved={handleConflictResolved}
       />
+
+      {/* Gemini AI 設定彈窗 */}
+      <AiSettingsModal onToast={pushToast} />
 
       {/* 低調 Toast 通知條（手機避開底部導覽列） */}
       {toasts.length > 0 && (

@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@google/genai": "^3.9.0",
     "@tanstack/react-query": "^5.66.0",
     "lightweight-charts": "^5.0.8",
     "lucide-react": "^0.475.0",

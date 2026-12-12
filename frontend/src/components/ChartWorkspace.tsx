@@ -25,14 +25,16 @@ import type {
   Time,
   WhitespaceData,
 } from 'lightweight-charts';
-import { AlertCircle, ChevronDown, ChevronUp, Clock, Pencil, RefreshCw } from 'lucide-react';
+import { AlertCircle, ChevronDown, ChevronUp, Clock, Pencil, RefreshCw, Sparkles } from 'lucide-react';
 import { apiClient } from '../api/client';
+import type { RecentBarStats, StockDiagnosisContext } from '../services/geminiAi';
 import { getMarketTodayDateStr, isMarketOpen } from '../services/marketHours';
 import { useAppStore } from '../store/useAppStore';
 import type {
   DrawingObject,
   DrawingPoint,
   DrawingToolMode,
+  FundamentalData,
   HoldingPosition,
   IndicatorRequestItem,
   IndicatorResult,
@@ -57,6 +59,37 @@ import {
 import { DEFAULT_FIB_LEVELS, FibonacciPrimitive } from './chart/primitives/FibonacciPrimitive';
 import { TrendlinePrimitive } from './chart/primitives/TrendlinePrimitive';
 import { VolumeProfilePrimitive } from './chart/primitives/VolumeProfilePrimitive';
+import { AiDiagnosisModal } from './AiDiagnosisModal';
+
+function computeRecentBarStats(bars: OHLCVBar[]): RecentBarStats | null {
+  if (bars.length === 0) return null;
+  const latest = bars[bars.length - 1];
+  const calcPct = (lookback: number): number | null => {
+    if (bars.length <= lookback) return null;
+    const base = bars[bars.length - 1 - lookback]?.close;
+    if (!base || base <= 0) return null;
+    return Number((((latest.close - base) / base) * 100).toFixed(2));
+  };
+  const recent20 = bars.slice(-20);
+  const high20d = recent20.length > 0 ? Math.max(...recent20.map((b) => b.high)) : null;
+  const low20d = recent20.length > 0 ? Math.min(...recent20.map((b) => b.low)) : null;
+  const avgVol20 =
+    recent20.length > 0
+      ? recent20.reduce((sum, b) => sum + b.volume, 0) / recent20.length
+      : 0;
+  const volRatio20d = avgVol20 > 0 ? Number((latest.volume / avgVol20).toFixed(2)) : null;
+
+  return {
+    latestDate: latest.time,
+    close: latest.close,
+    change5dPct: calcPct(5),
+    change20dPct: calcPct(20),
+    change60dPct: calcPct(60),
+    high20d,
+    low20d,
+    volRatio20d,
+  };
+}
 
 export interface ChartWorkspaceProps {
   symbol: string;
@@ -238,6 +271,9 @@ export function ChartWorkspace({
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [mobileDrawingsOpen, setMobileDrawingsOpen] = useState(false);
   const [mobileLegendExpanded, setMobileLegendExpanded] = useState(false);
+  const [aiDiagnosisOpen, setAiDiagnosisOpen] = useState(false);
+  const [aiFundamentals, setAiFundamentals] = useState<FundamentalData | null>(null);
+  const [isPreparingAiData, setIsPreparingAiData] = useState(false);
 
   useEffect(() => {
     setMarketOpen(isMarketOpen(market));
@@ -379,6 +415,62 @@ export function ChartWorkspace({
   const [hasDraftStart, setHasDraftStart] = useState(false);
   const [crosshairReadout, setCrosshairReadout] = useState<CrosshairReadout | null>(null);
   const [vrvpSummary, setVrvpSummary] = useState<VolumeProfileData | null>(null);
+
+  const handleOpenAiDiagnosis = useCallback(async () => {
+    setAiDiagnosisOpen(true);
+    const cached = queryClient.getQueryData<FundamentalData>(['fundamentals', symbol]);
+    if (cached) {
+      setAiFundamentals(cached);
+      setIsPreparingAiData(false);
+      return;
+    }
+    setAiFundamentals(null);
+    setIsPreparingAiData(true);
+    try {
+      const fetched = await apiClient.getFundamentals(symbol);
+      queryClient.setQueryData(['fundamentals', symbol], fetched);
+      setAiFundamentals(fetched);
+    } catch {
+      // 基本面載入失敗時仍可憑即時報價與技術指標完成 AI 診斷
+    } finally {
+      setIsPreparingAiData(false);
+    }
+  }, [queryClient, symbol]);
+
+  const aiDiagnosisContext = useMemo<StockDiagnosisContext>(
+    () => ({
+      symbol,
+      symbolName,
+      market,
+      timeframe,
+      quote,
+      fundamentals:
+        aiFundamentals ??
+        queryClient.getQueryData<FundamentalData>(['fundamentals', symbol]) ??
+        null,
+      holding,
+      recentStats: computeRecentBarStats(bars),
+      indicators: (crosshairReadout?.indicators ?? []).map((ind) => ({
+        label: ind.label,
+        value: ind.value,
+      })),
+      vrvpPoc: vrvpEnabled ? (vrvpSummary?.poc_price ?? null) : null,
+    }),
+    [
+      symbol,
+      symbolName,
+      market,
+      timeframe,
+      quote,
+      aiFundamentals,
+      queryClient,
+      holding,
+      bars,
+      crosshairReadout?.indicators,
+      vrvpEnabled,
+      vrvpSummary?.poc_price,
+    ]
+  );
 
   // Lightweight Charts 實例與外掛 Refs
   const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -1891,6 +1983,17 @@ export function ChartWorkspace({
               </button>
 
               <IndicatorMenu />
+
+              <button
+                type="button"
+                onClick={() => void handleOpenAiDiagnosis()}
+                title={`使用 Gemini AI 診斷 ${symbol}`}
+                aria-label="AI 診斷"
+                className="flex cursor-pointer items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-xs font-semibold text-violet-700 transition-all duration-200 active:scale-95 dark:border-violet-400/35 dark:bg-violet-400/15 dark:text-violet-300"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>AI</span>
+              </button>
             </div>
           </div>
 
@@ -1988,6 +2091,17 @@ export function ChartWorkspace({
             </button>
 
             <IndicatorMenu />
+
+            <button
+              type="button"
+              onClick={() => void handleOpenAiDiagnosis()}
+              title={`使用 Gemini AI 診斷 ${symbol} 的技術面與基本面`}
+              aria-label="AI 診斷"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/12 px-2.5 py-1.5 text-xs font-semibold text-violet-700 transition-all duration-200 hover:border-violet-500/60 hover:bg-violet-500/20 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 dark:border-violet-400/40 dark:bg-violet-400/15 dark:text-violet-300 dark:hover:bg-violet-400/25"
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span>AI 診斷</span>
+            </button>
           </div>
         </div>
       )}
@@ -2234,6 +2348,14 @@ export function ChartWorkspace({
           </div>
         )}
       </div>
+
+      {/* Gemini AI 個股診斷報告彈窗 */}
+      <AiDiagnosisModal
+        open={aiDiagnosisOpen}
+        onClose={() => setAiDiagnosisOpen(false)}
+        context={aiDiagnosisContext}
+        isPreparingData={isPreparingAiData}
+      />
     </section>
   );
 }

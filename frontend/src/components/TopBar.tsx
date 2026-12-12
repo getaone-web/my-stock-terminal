@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Settings,
   Smartphone,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -196,6 +197,9 @@ export function TopBar({
   const isRedUp = useAppStore((s) => s.isRedUp);
   const proxyWorkerUrl = useAppStore((s) => s.proxyWorkerUrl);
   const setProxyWorkerUrl = useAppStore((s) => s.setProxyWorkerUrl);
+  const hasGeminiApiKey = useAppStore((s) => s.hasGeminiApiKey);
+  const geminiModel = useAppStore((s) => s.geminiModel);
+  const setAiSettingsModalOpen = useAppStore((s) => s.setAiSettingsModalOpen);
 
   const [colorMenuOpen, setColorMenuOpen] = useState(false);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
@@ -779,7 +783,42 @@ export function TopBar({
                   </button>
                 </section>
 
-                {/* 4. 加入主畫面使用提示 */}
+                {/* 4. Gemini AI 診斷設定 */}
+                <section className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 dark:border-[#263142] dark:bg-[#0B1120]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-violet-500 dark:text-violet-400" />
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                        Gemini AI 股票診斷設定
+                      </span>
+                    </div>
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        hasGeminiApiKey
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300'
+                          : 'border-[#CBD5E1] bg-white text-[#475569] dark:border-[#334155] dark:bg-[#111827] dark:text-[#94A3B8]'
+                      }`}
+                    >
+                      {hasGeminiApiKey ? '已設定' : '未設定'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-[#475569] dark:text-[#94A3B8]">
+                    金鑰僅存於本機瀏覽器，目前模型：<span className="font-mono font-medium">{geminiModel}</span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileSettingsOpen(false);
+                      setAiSettingsModalOpen(true);
+                    }}
+                    className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3 py-2 text-xs font-semibold text-white transition-all duration-200 active:scale-[0.98] dark:bg-violet-400 dark:text-[#0B1120]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>{hasGeminiApiKey ? '管理 Gemini API Key' : '設定 Gemini API Key'}</span>
+                  </button>
+                </section>
+
+                {/* 5. 加入主畫面使用提示 */}
                 <section className="flex items-start gap-2.5 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC]/80 p-3 text-[11px] leading-relaxed text-[#475569] dark:border-[#334155] dark:bg-[#0B1120]/60 dark:text-[#94A3B8]">
                   <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#38BDF8]" />
                   <div>
@@ -1235,6 +1274,34 @@ export function TopBar({
             </div>
           )}
         </div>
+
+        {/* AI 設定（Gemini API Key）按鈕 */}
+        <button
+          type="button"
+          onClick={() => {
+            setColorMenuOpen(false);
+            setWorkerMenuOpen(false);
+            setSyncMenuOpen(false);
+            setAiSettingsModalOpen(true);
+          }}
+          title={
+            hasGeminiApiKey
+              ? `Gemini AI 設定（已設定金鑰 · 模型：${geminiModel}）`
+              : '設定個人 Gemini API Key 以啟用 AI 股票診斷'
+          }
+          aria-label="AI 設定"
+          className={`relative flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+            hasGeminiApiKey
+              ? 'border-violet-500/35 bg-violet-500/10 text-violet-700 hover:bg-violet-500/15 dark:border-violet-400/35 dark:bg-violet-500/12 dark:text-violet-300 dark:hover:bg-violet-500/20'
+              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:border-[#263142] dark:bg-[#1E293B]/60 dark:text-[#94A3B8] dark:hover:bg-[#1E293B] dark:hover:text-[#F8FAFC]'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden lg:inline">AI 設定</span>
+          {hasGeminiApiKey && (
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+          )}
+        </button>
 
         {/* Google 雲端硬碟同步狀態按鈕與下拉資訊卡 */}
         <div className="relative" ref={syncMenuRef}>
