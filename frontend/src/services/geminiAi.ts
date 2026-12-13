@@ -521,7 +521,7 @@ async function callInteractionsModel(
     store: false,
     generation_config: {
       thinking_level: thinkingLevel,
-      max_output_tokens: 1800,
+      max_output_tokens: 4096,
     },
   });
   return extractInteractionText(interaction);
