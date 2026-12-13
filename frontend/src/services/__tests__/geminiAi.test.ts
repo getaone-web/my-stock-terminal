@@ -92,9 +92,9 @@ function assertEqual(actual: unknown, expected: unknown, label: string): void {
   assertTrue(prompt.includes('150MA=930'), 'prompt includes 150MA');
   assertTrue(prompt.includes('200MA=890'), 'prompt includes 200MA');
   assertTrue(prompt.includes('0.72'), 'prompt includes volatility contraction ratio');
-  assertTrue(prompt.includes('Rule #1 4M'), 'prompt includes Rule #1 4M heading');
-  assertTrue(prompt.includes('VCP 型態與技術面診斷'), 'prompt includes VCP heading');
-  assertTrue(prompt.includes('交易紀律與關鍵價位'), 'prompt includes discipline heading');
+  assertTrue(prompt.includes('技術面趨勢觀察與 VCP 型態診斷'), 'prompt includes technical + VCP heading');
+  assertTrue(prompt.includes('基本面、護城河與 Rule #1 4M 快篩'), 'prompt includes fundamental + 4M heading');
+  assertTrue(prompt.includes('風險與交易紀律觀察重點'), 'prompt includes risk + discipline heading');
 }
 
 // 2. 測試 extractInteractionText
