@@ -83,24 +83,30 @@ export function AiDiagnosisModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, onClose]);
 
-  const executeDiagnosis = useCallback(async () => {
-    if (!context) return;
-    setIsLoading(true);
-    setErrorInfo(null);
-    try {
-      const res = await runStockAiDiagnosis(context, geminiModel);
-      setResult(res);
-    } catch (err) {
-      const isKeyIssue =
-        err instanceof GeminiDiagnosisError &&
-        (err.code === 'MISSING_API_KEY' || err.code === 'INVALID_API_KEY');
-      const message =
-        err instanceof Error ? err.message : 'Gemini AI 診斷失敗，請稍後再試。';
-      setErrorInfo({ message, isKeyIssue });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [context, geminiModel]);
+  const executeDiagnosis = useCallback(
+    async (forceRefresh = false) => {
+      if (!context) return;
+      setIsLoading(true);
+      setErrorInfo(null);
+      try {
+        const res = await runStockAiDiagnosis(context, {
+          modelOverride: geminiModel,
+          forceRefresh,
+        });
+        setResult(res);
+      } catch (err) {
+        const isKeyIssue =
+          err instanceof GeminiDiagnosisError &&
+          (err.code === 'MISSING_API_KEY' || err.code === 'INVALID_API_KEY');
+        const message =
+          err instanceof Error ? err.message : 'Gemini AI 診斷失敗，請稍後再試。';
+        setErrorInfo({ message, isKeyIssue });
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [context, geminiModel]
+  );
 
   // 開啟視窗且資料備齊、已設定 API Key、尚無結果時自動執行診斷
   useEffect(() => {
@@ -304,36 +310,64 @@ export function AiDiagnosisModal({
             </div>
           ) : result ? (
             <div className="space-y-3">
-              {result.sections.map((section, idx) => (
-                <section
-                  key={`${section.title}-${idx}`}
-                  className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 dark:border-[#263142] dark:bg-[#0B1120]"
-                >
-                  <h3 className="flex items-center gap-2 text-xs font-bold tracking-wide text-violet-700 dark:text-violet-300">
-                    <span className="h-2 w-2 rounded-full bg-violet-500 dark:bg-violet-400" />
-                    <span>{section.title}</span>
-                  </h3>
-
-                  {section.bullets.length > 0 && (
-                    <ul className="mt-2.5 space-y-2 text-xs leading-relaxed text-[#334155] dark:text-[#CBD5E1]">
-                      {section.bullets.map((bullet, bIdx) => (
-                        <li key={bIdx} className="flex items-start gap-2">
-                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#94A3B8] dark:bg-[#64748B]" />
-                          <span>{renderInlineBold(bullet)}</span>
-                        </li>
-                      ))}
-                    </ul>
+              {(result.fromCache || result.fallbackFrom) && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  {result.fromCache && (
+                    <span className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[#475569] dark:border-[#263142] dark:bg-[#0B1120] dark:text-[#94A3B8]">
+                      已套用 15 分鐘內快取（省免費額度；點右下角「重新診斷」可強制更新）
+                    </span>
                   )}
-
-                  {section.paragraphs.length > 0 && (
-                    <div className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#334155] dark:text-[#CBD5E1]">
-                      {section.paragraphs.map((p, pIdx) => (
-                        <p key={pIdx}>{renderInlineBold(p)}</p>
-                      ))}
-                    </div>
+                  {result.fallbackFrom && (
+                    <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-700 dark:border-amber-400/30 dark:bg-amber-500/12 dark:text-amber-300">
+                      {result.fallbackFrom} 免費額度達上限，已自動切換為 {result.model} 完成分析
+                    </span>
                   )}
-                </section>
-              ))}
+                </div>
+              )}
+
+              {result.sections.map((section, idx) => {
+                const isRating = section.title.includes('綜合評級');
+                const ratingStyle = isRating
+                  ? section.title.includes('🟢') || section.title.includes('綠燈')
+                    ? 'border-emerald-500/40 bg-emerald-500/[0.07] dark:border-emerald-400/35 dark:bg-emerald-500/10'
+                    : section.title.includes('🔴') || section.title.includes('紅燈')
+                      ? 'border-rose-500/40 bg-rose-500/[0.07] dark:border-rose-400/35 dark:bg-rose-500/10'
+                      : 'border-amber-500/40 bg-amber-500/[0.07] dark:border-amber-400/35 dark:bg-amber-500/10'
+                  : 'border-[#E2E8F0] bg-[#F8FAFC] dark:border-[#263142] dark:bg-[#0B1120]';
+
+                return (
+                  <section
+                    key={`${section.title}-${idx}`}
+                    className={`rounded-xl border p-3.5 ${ratingStyle}`}
+                  >
+                    <h3 className="flex items-center gap-2 text-xs font-bold tracking-wide text-[#0F172A] dark:text-[#F8FAFC]">
+                      {!isRating && (
+                        <span className="h-2 w-2 rounded-full bg-violet-500 dark:bg-violet-400" />
+                      )}
+                      <span>{section.title}</span>
+                    </h3>
+
+                    {section.bullets.length > 0 && (
+                      <ul className="mt-2.5 space-y-2 text-xs leading-relaxed text-[#334155] dark:text-[#CBD5E1]">
+                        {section.bullets.map((bullet, bIdx) => (
+                          <li key={bIdx} className="flex items-start gap-2">
+                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#94A3B8] dark:bg-[#64748B]" />
+                            <span>{renderInlineBold(bullet)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {section.paragraphs.length > 0 && (
+                      <div className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#334155] dark:text-[#CBD5E1]">
+                        {section.paragraphs.map((p, pIdx) => (
+                          <p key={pIdx}>{renderInlineBold(p)}</p>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center py-8 text-center">
@@ -388,7 +422,7 @@ export function AiDiagnosisModal({
             {hasGeminiApiKey && !isLoading && (
               <button
                 type="button"
-                onClick={() => void executeDiagnosis()}
+                onClick={() => void executeDiagnosis(true)}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-all duration-200 hover:bg-violet-700 active:scale-[0.98] dark:bg-violet-400 dark:text-[#0B1120] dark:hover:bg-violet-300"
               >
                 <RefreshCw className="h-3 w-3" />

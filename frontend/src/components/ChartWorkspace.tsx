@@ -61,6 +61,15 @@ import { TrendlinePrimitive } from './chart/primitives/TrendlinePrimitive';
 import { VolumeProfilePrimitive } from './chart/primitives/VolumeProfilePrimitive';
 import { AiDiagnosisModal } from './AiDiagnosisModal';
 
+function computeSmaLast(bars: OHLCVBar[], period: number): number | null {
+  if (bars.length < period) return null;
+  let sum = 0;
+  for (let i = bars.length - period; i < bars.length; i++) {
+    sum += bars[i].close;
+  }
+  return Number((sum / period).toFixed(4));
+}
+
 function computeRecentBarStats(bars: OHLCVBar[]): RecentBarStats | null {
   if (bars.length === 0) return null;
   const latest = bars[bars.length - 1];
@@ -79,6 +88,25 @@ function computeRecentBarStats(bars: OHLCVBar[]): RecentBarStats | null {
       : 0;
   const volRatio20d = avgVol20 > 0 ? Number((latest.volume / avgVol20).toFixed(2)) : null;
 
+  // 計算前 5 根與近 5 根平均單根震幅比值，輔助判斷 VCP 波動收斂
+  let volatilityContractionRatio: number | null = null;
+  if (bars.length >= 10) {
+    const prev5 = bars.slice(-10, -5);
+    const last5 = bars.slice(-5);
+    const avgRangePct = (slice: OHLCVBar[]) => {
+      const vals = slice
+        .filter((b) => b.close > 0)
+        .map((b) => ((b.high - b.low) / b.close) * 100);
+      if (vals.length === 0) return 0;
+      return vals.reduce((s, v) => s + v, 0) / vals.length;
+    };
+    const prevAvg = avgRangePct(prev5);
+    const lastAvg = avgRangePct(last5);
+    if (prevAvg > 0) {
+      volatilityContractionRatio = Number((lastAvg / prevAvg).toFixed(2));
+    }
+  }
+
   return {
     latestDate: latest.time,
     close: latest.close,
@@ -88,6 +116,11 @@ function computeRecentBarStats(bars: OHLCVBar[]): RecentBarStats | null {
     high20d,
     low20d,
     volRatio20d,
+    sma20: computeSmaLast(bars, 20),
+    sma50: computeSmaLast(bars, 50),
+    sma150: computeSmaLast(bars, 150),
+    sma200: computeSmaLast(bars, 200),
+    volatilityContractionRatio,
   };
 }
 
